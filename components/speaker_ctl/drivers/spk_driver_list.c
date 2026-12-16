@@ -6,10 +6,12 @@
 #include "../spk_driver.h"
 
 extern const spk_driver_t spk_drv_soundcore;
+extern const spk_driver_t spk_drv_soundcore_earbuds;
 extern const spk_driver_t spk_drv_soundcore_sum;
 
 const spk_driver_t *const spk_drivers[] = {
     &spk_drv_soundcore,
+    &spk_drv_soundcore_earbuds,
     &spk_drv_soundcore_sum,
 };
 

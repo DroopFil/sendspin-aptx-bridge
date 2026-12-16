@@ -177,7 +177,9 @@ add_library(speaker_ctl_host STATIC
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_link.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_set.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_registry.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_ident.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_drv_soundcore.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_drv_soundcore_earbuds.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_driver_list.c")
 target_include_directories(speaker_ctl_host PUBLIC
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/include"
@@ -190,7 +192,9 @@ add_library(speaker_ctl_host_ro STATIC
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_link.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_set.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_registry.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_ident.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_drv_soundcore.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_drv_soundcore_earbuds.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_driver_list.c")
 target_include_directories(speaker_ctl_host_ro PUBLIC
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/include"

@@ -9,6 +9,10 @@
 #                           values out of range, unknown fields, unrequested
 #                           frames, a request-reply transcript, the write
 #                           rows byte-exact, their bounds and confirmation
+#   test_spk_drv_soundcore_earbuds  the earbuds driver: the request with its
+#                           sum, both device-information layouts, battery
+#                           cells and charging, the recognition probes rely
+#                           on, its place in the real list
 #   test_spk_link           the sending layer; the gate_* tests prove that
 #                           only rows of a driver's own table are sent, a
 #                           write only from a value inside the row's bounds;
@@ -20,11 +24,18 @@
 #                           setting whose write restarts the speaker with
 #                           the channel closing or falling silent
 #   test_spk_set_ro         the same in a build without write rows
-#   test_spk_registry       driver choice from the speaker's identity
+#   test_spk_registry       driver choice from the speaker's identity, probe
+#                           candidates and the bounded read-only probe
+#   test_spk_ident          the identification of one link against a fake
+#                           speaker: a read without a reply then a
+#                           recognised one, an unrecognised reply, the
+#                           bounded retries, an exact rule whose first read
+#                           times out; the schedule of the automatic queries
 #   test_source_rules.py    brand words only in drivers/, one sender, one
 #                           caller of the stack's write
 
-foreach(exe spk_util spk_frame_mcl spk_drv_soundcore spk_link spk_set spk_registry)
+foreach(exe spk_util spk_frame_mcl spk_drv_soundcore spk_drv_soundcore_earbuds spk_link spk_set spk_registry
+            spk_ident)
     add_executable(test_${exe} test_${exe}.c)
     target_link_libraries(test_${exe} PRIVATE speaker_ctl_host)
     target_compile_options(test_${exe} PRIVATE -Wall -Wextra -Werror)
@@ -51,6 +62,11 @@ foreach(t parse_device_info short_payload decode_out_of_range eq_helpers explain
     add_test(NAME speaker_ctl.${t} COMMAND test_spk_drv_soundcore ${t})
 endforeach()
 
+foreach(t build_request layout_offset4 layout_offset6 layout_rejected bad_sum notifications cells_uniform
+          match_real_list)
+    add_test(NAME speaker_ctl.earbuds_${t} COMMAND test_spk_drv_soundcore_earbuds ${t})
+endforeach()
+
 foreach(t gate_table_rows gate_forged_rows gate_out_of_range driver_without_writes plan caps
           send_errors setting_check_and_compare uniform_interface)
     add_test(NAME speaker_ctl.${t} COMMAND test_spk_link ${t})
@@ -64,8 +80,13 @@ foreach(t plain bounds nothing_sent_without_state restart_at_write restart_at_re
 endforeach()
 
 foreach(t match_uuid match_did match_name_prefix all_criteria_must_hold first_match_wins
-          empty_rule_never_matches unknown_gives_none by_name real_list)
+          empty_rule_never_matches unknown_gives_none by_name real_list mask_and_candidates
+          probe_sequence real_probe_rules)
     add_test(NAME speaker_ctl.${t} COMMAND test_spk_registry ${t})
+endforeach()
+
+foreach(t timeout_then_success unrecognised_no_control retries_bounded exact_rule_first_timeout)
+    add_test(NAME speaker_ctl.ident_${t} COMMAND test_spk_ident ${t})
 endforeach()
 
 # Source rules: brand words only in the driver directory, the transport's

@@ -47,12 +47,19 @@ struct spk_request {
     uint16_t confirm_op;  /* op of the read row whose reply shows the value set; 0: none */
 };
 
-/* A rule matches when every criterion it sets holds; a rule that sets none never matches. */
+/*
+ * A rule matches when every criterion it sets holds; a rule that sets none
+ * never matches. A probe rule only names its driver as a candidate: the
+ * driver is chosen when its reply to the driver's identification read
+ * (probe_op) is in its layout (see spk_registry.h).
+ */
 typedef struct {
     const char *model;               /* value of SPK_CAP_MODEL when this rule matches */
     const char *name_prefix;         /* NULL: not tested */
     uint16_t vid_source, vid, pid;   /* vid_source 0: not tested */
     const uint8_t *service_uuid_be;  /* 16 octets, network order; NULL: not tested */
+    const uint8_t *uuid_mask_be;     /* with service_uuid_be: only the bits set here are compared; NULL: all */
+    bool probe;                      /* a candidate only, confirmed by the driver's identification read */
 } spk_match_t;
 
 #define SPK_ID_UUIDS 6
@@ -93,6 +100,10 @@ typedef struct spk_driver {
     const char *(*value_name)(spk_cap_t cap, int v);
     /* One line on the fields of f that no capability covers; 0 when none. May be NULL. */
     size_t (*explain)(const spk_frame_t *f, char *out, size_t cap);
+    /* Identification for probe rules: the code of a read row of the driver's table, and whether f (its
+     * reply) is in the driver's layout. 0 and NULL: the driver has no probe rule. */
+    uint16_t probe_op;
+    bool (*recognise)(const spk_frame_t *f);
 } spk_driver_t;
 
 /* Every driver built in, in matching order (drivers/spk_driver_list.c). */

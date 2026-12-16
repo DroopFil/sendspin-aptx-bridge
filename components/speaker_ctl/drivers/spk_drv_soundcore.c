@@ -242,7 +242,9 @@ static bool decode(const spk_frame_t *f, spk_state_t *st)
     set_text(st, SPK_CAP_FIRMWARE, di.firmware);
     set_text(st, SPK_CAP_SERIAL, di.serial);
     if (di.battery_raw <= BATTERY_STEPS) {
-        set_int(st, SPK_CAP_BATTERY, di.battery_raw * (100 / BATTERY_STEPS), 0, 100);
+        memset(&st->v[SPK_CAP_BATTERY], 0, sizeof(st->v[SPK_CAP_BATTERY]));
+        spk_cells_put(&st->v[SPK_CAP_BATTERY], SPK_CELL_MAIN, di.battery_raw * (100 / BATTERY_STEPS), SPK_CHG_UNKNOWN);
+        st->valid |= SPK_CAP_BIT(SPK_CAP_BATTERY);
     }
     if (di.volume_raw <= VOLUME_MAX) {
         set_int(st, SPK_CAP_VOLUME, di.volume_raw, 0, VOLUME_MAX);

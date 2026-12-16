@@ -9,6 +9,7 @@
 
 #include "check.h"
 #include "spk_driver.h"
+#include "spk_link.h"
 #include "spk_registry.h"
 
 static const uint8_t k_uuid_a[16] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x47, 0x88,
@@ -198,10 +199,234 @@ static void test_real_list(void)
     CHECK(spk_registry_match(spk_drivers, spk_drivers_n, &id, NULL) == NULL);
 }
 
+/* --- Probe rules ------------------------------------------------------------------------------ */
+
+/* A family of services that differ in the last octet only. */
+static const uint8_t k_fam_base[16] = { 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+                                        0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0x00 };
+static const uint8_t k_fam_mask[16] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00 };
+static const uint8_t k_fam_x[16] = { 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+                                     0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0x07 };
+
+static const spk_request_t k_rows_p[] = {
+    { .op = 0x0001, .dir = SPK_REQ_READ, .caps = SPK_CAP_BIT(SPK_CAP_FIRMWARE), .label = "id" },
+};
+static bool never(const spk_frame_t *f)
+{
+    (void)f;
+    return false;
+}
+
+/* Three candidates of the same family, one twice, and one without an identification read. */
+static const spk_match_t k_rules_p1[] = {
+    { .model = "P1 exact", .service_uuid_be = k_uuid_b },
+    { .model = "P1 family", .service_uuid_be = k_fam_base, .uuid_mask_be = k_fam_mask, .probe = true },
+    { .model = "P1 again", .service_uuid_be = k_fam_x, .probe = true },
+};
+static const spk_driver_t k_p1 = { .name = "p1", .match = k_rules_p1, .n_match = 3, .requests = k_rows_p,
+                                   .n_requests = 1, .probe_op = 0x0001, .recognise = never };
+static const spk_match_t k_rules_p2[] = {
+    { .model = "P2 family", .service_uuid_be = k_fam_base, .uuid_mask_be = k_fam_mask, .probe = true },
+};
+static const spk_driver_t k_p2 = { .name = "p2", .match = k_rules_p2, .n_match = 1, .requests = k_rows_p,
+                                   .n_requests = 1, .probe_op = 0x0001, .recognise = never };
+static const spk_driver_t k_p3 = { .name = "p3", .match = k_rules_p2, .n_match = 1, .requests = k_rows_p,
+                                   .n_requests = 1, .probe_op = 0x0001, .recognise = never };
+/* Its probe_op is not a read row of its table. */
+static const spk_driver_t k_pbad = { .name = "pbad", .match = k_rules_p2, .n_match = 1, .requests = k_rows_p,
+                                     .n_requests = 1, .probe_op = 0x0002, .recognise = never };
+
+static const spk_driver_t *const k_plist[] = { &k_pbad, &k_p1, &k_p2, &k_p3, &k_one };
+#define N_PLIST (sizeof(k_plist) / sizeof(k_plist[0]))
+
+static void test_mask_and_candidates(void)
+{
+    spk_identity_t id = ident();
+    memcpy(id.uuid_be[0], k_fam_x, 16);
+    id.n_uuid = 1;
+    spk_reg_result_t r;
+    spk_registry_select(k_plist, N_PLIST, &id, &r);
+    CHECK(r.chosen.drv == NULL);
+    /* List order, each driver once, at most SPK_PROBE_MAX. */
+    CHECK_EQ(r.n_probe, SPK_PROBE_MAX);
+    CHECK(r.probe[0].drv == &k_pbad);
+    CHECK(r.probe[1].drv == &k_p1 && r.probe[1].rule == &k_rules_p1[1]);
+    CHECK(r.probe[1].has_uuid && memcmp(r.probe[1].uuid_be, k_fam_x, 16) == 0);
+    /* Probe rules never match directly. */
+    CHECK(spk_registry_match(k_plist, N_PLIST, &id, NULL) == NULL);
+    /* A direct rule, even of a later driver, beats every probe rule. */
+    memcpy(id.uuid_be[1], k_uuid_a, 16);
+    id.n_uuid = 2;
+    spk_registry_select(k_plist, N_PLIST, &id, &r);
+    CHECK(r.chosen.drv == &k_one && r.chosen.rule == &k_rules_one[2]);
+    CHECK_EQ(r.n_probe, 0);
+    /* Outside the mask: no candidate. */
+    uint8_t other[16];
+    memcpy(other, k_fam_x, 16);
+    other[14] ^= 0x01;
+    memcpy(id.uuid_be[0], other, 16);
+    id.n_uuid = 1;
+    spk_registry_select(k_plist, N_PLIST, &id, &r);
+    CHECK(r.chosen.drv == NULL && r.n_probe == 0);
+}
+
+/* A fake channel: records opens, reads and closes; accepts the candidate at index accept. */
+typedef struct {
+    int accept;           /* -1: none */
+    int fail_open;        /* index whose open fails; -1 none */
+    int silent;           /* index whose read gets no reply; -1 none */
+    int opens, reads, closes;
+    bool open;
+    bool write_seen;
+    const spk_driver_t *read_by[8];
+} fake_ch_t;
+
+static const spk_reg_result_t *s_cur;
+
+static int index_of(const spk_candidate_t *c)
+{
+    return (int)(c - s_cur->probe);
+}
+
+static bool f_open(void *ctx, const spk_candidate_t *c)
+{
+    fake_ch_t *f = ctx;
+    CHECK(!f->open);   /* the previous candidate's channel was closed */
+    if (index_of(c) == f->fail_open) {
+        return false;
+    }
+    f->opens++;
+    f->open = true;
+    return true;
+}
+
+static spk_probe_outcome_t f_identify(void *ctx, const spk_candidate_t *c, const spk_request_t *rq)
+{
+    fake_ch_t *f = ctx;
+    CHECK(f->open);
+    f->write_seen = f->write_seen || rq->dir != SPK_REQ_READ;
+    CHECK(rq == spk_link_read_row(c->drv, c->drv->probe_op));
+    if (f->reads < 8) {
+        f->read_by[f->reads] = c->drv;
+    }
+    f->reads++;
+    if (index_of(c) == f->silent) {
+        return SPK_PROBE_NO_REPLY;
+    }
+    return index_of(c) == f->accept ? SPK_PROBE_RECOGNISED : SPK_PROBE_UNRECOGNISED;
+}
+
+static void f_close(void *ctx)
+{
+    fake_ch_t *f = ctx;
+    if (f->open) {
+        f->closes++;
+    }
+    f->open = false;
+}
+
+static int run_probe(const spk_reg_result_t *r, fake_ch_t *f)
+{
+    s_cur = r;
+    const spk_probe_ops_t ops = { .ctx = f, .open = f_open, .identify = f_identify, .close = f_close };
+    return spk_registry_probe(r, &ops);
+}
+
+static void test_probe_sequence(void)
+{
+    spk_reg_result_t r;
+    memset(&r, 0, sizeof(r));
+    r.n_probe = 2;
+    r.probe[0].drv = &k_p1;
+    r.probe[1].drv = &k_p2;
+
+    /* The second recognises its reply: the first's channel closed, the second's left open. */
+    fake_ch_t f = { .accept = 1, .fail_open = -1, .silent = -1 };
+    CHECK_EQ(run_probe(&r, &f), 1);
+    CHECK_EQ(f.reads, 2);
+    CHECK(f.read_by[0] == &k_p1 && f.read_by[1] == &k_p2);
+    CHECK_EQ(f.closes, 1);
+    CHECK(f.open);
+    CHECK(!f.write_seen);
+
+    /* The first recognises it: one read only. */
+    f = (fake_ch_t){ .accept = 0, .fail_open = -1, .silent = -1 };
+    CHECK_EQ(run_probe(&r, &f), 0);
+    CHECK_EQ(f.reads, 1);
+    CHECK(f.open);
+
+    /* Nobody: one read per candidate, each answered in another layout: no control, channel closed. */
+    f = (fake_ch_t){ .accept = -1, .fail_open = -1, .silent = -1 };
+    CHECK_EQ(run_probe(&r, &f), SPK_PROBE_NONE);
+    CHECK_EQ(f.reads, 2);
+    CHECK_EQ(f.opens, 2);
+    CHECK(!f.open);
+    CHECK_EQ(f.closes, 2);
+
+    /* A channel that does not open: skipped without a read; the next one still decides. */
+    f = (fake_ch_t){ .accept = 1, .fail_open = 0, .silent = -1 };
+    CHECK_EQ(run_probe(&r, &f), 1);
+    CHECK_EQ(f.reads, 1);
+
+    /* ... but when no other recognises its reply, the speaker is not identified yet, not "no control". */
+    f = (fake_ch_t){ .accept = -1, .fail_open = 0, .silent = -1 };
+    CHECK_EQ(run_probe(&r, &f), SPK_PROBE_RETRY);
+    CHECK(!f.open);
+
+    /* A read without a reply decides nothing either, whatever the other candidate answered. */
+    f = (fake_ch_t){ .accept = -1, .fail_open = -1, .silent = 1 };
+    CHECK_EQ(run_probe(&r, &f), SPK_PROBE_RETRY);
+    CHECK_EQ(f.reads, 2);
+    CHECK(!f.open);
+    f = (fake_ch_t){ .accept = 1, .fail_open = -1, .silent = 0 };
+    CHECK_EQ(run_probe(&r, &f), 1);
+    CHECK(f.open);
+
+    /* A candidate without a valid identification read is not even opened. */
+    r.probe[0].drv = &k_pbad;
+    f = (fake_ch_t){ .accept = 0, .fail_open = -1, .silent = -1 };
+    CHECK_EQ(run_probe(&r, &f), SPK_PROBE_NONE);
+    CHECK_EQ(f.opens, 1);
+    CHECK_EQ(f.reads, 1);
+    CHECK(!f.open);
+
+    /* A direct match or no candidate: nothing happens. */
+    r.n_probe = 0;
+    f = (fake_ch_t){ .accept = 0, .fail_open = -1, .silent = -1 };
+    CHECK_EQ(run_probe(&r, &f), SPK_PROBE_NONE);
+    CHECK_EQ(f.opens + f.reads + f.closes, 0);
+    r.n_probe = 2;
+    r.chosen.drv = &k_one;
+    CHECK_EQ(run_probe(&r, &f), SPK_PROBE_NONE);
+    CHECK_EQ(f.opens + f.reads + f.closes, 0);
+
+    CHECK(strcmp(spk_probe_outcome_name(SPK_PROBE_NO_REPLY), "no reply") == 0);
+    CHECK(strcmp(spk_probe_outcome_name((spk_probe_outcome_t)9), "?") == 0);
+}
+
+/* Every probe rule of the real list belongs to a driver with an identification read and a recogniser. */
+static void test_real_probe_rules(void)
+{
+    for (size_t d = 0; d < spk_drivers_n; d++) {
+        const spk_driver_t *drv = spk_drivers[d];
+        for (size_t i = 0; i < drv->n_match; i++) {
+            if (drv->match[i].probe) {
+                CHECK(drv->recognise != NULL);
+                const spk_request_t *rq = spk_link_read_row(drv, drv->probe_op);
+                CHECK(rq != NULL && rq->dir == SPK_REQ_READ);
+            }
+        }
+    }
+}
+
 static const struct {
     const char *name;
     void (*fn)(void);
 } s_tests[] = {
+    { "mask_and_candidates", test_mask_and_candidates },
+    { "probe_sequence", test_probe_sequence },
+    { "real_probe_rules", test_real_probe_rules },
     { "match_uuid", test_match_uuid },
     { "match_did", test_match_did },
     { "match_name_prefix", test_match_name_prefix },

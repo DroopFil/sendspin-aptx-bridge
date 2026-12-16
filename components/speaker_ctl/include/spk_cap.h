@@ -19,21 +19,41 @@ typedef enum {
     SPK_CAP_MODEL = 0,   /* TEXT: model name, from the rule that recognised the speaker */
     SPK_CAP_FIRMWARE,    /* TEXT */
     SPK_CAP_SERIAL,      /* TEXT */
-    SPK_CAP_BATTERY,     /* INT: percent, 0..100 */
+    SPK_CAP_BATTERY,     /* CELLS: one entry per battery (the speaker's own, or left, right and case), percent */
     SPK_CAP_VOLUME,      /* INT: the speaker's own steps, min..max */
     SPK_CAP_EQ_PRESET,   /* INT: the speaker's preset id; speaker_ctl_value_name() names it */
     SPK_CAP_EQ_CURVE,    /* LIST: gain per band in tenths of a dB; the driver gives the band frequencies */
     SPK_CAP_HQ_CODEC,    /* INT: the speaker's own codec mode (which codecs it offers); a choice the driver names */
+    SPK_CAP_FIRMWARE2,   /* TEXT: a second firmware version, for a device of two parts that reports two */
     SPK_CAP_COUNT
 } spk_cap_t;
 
 #define SPK_CAP_BIT(c)  (1u << (c))
 #define SPK_CAPS_ALL    ((1u << SPK_CAP_COUNT) - 1u)
 
-typedef enum { SPK_VAL_NONE = 0, SPK_VAL_INT, SPK_VAL_TEXT, SPK_VAL_LIST } spk_val_kind_t;
+typedef enum { SPK_VAL_NONE = 0, SPK_VAL_INT, SPK_VAL_TEXT, SPK_VAL_LIST, SPK_VAL_CELLS } spk_val_kind_t;
 
 #define SPK_VAL_TEXT_MAX  20u
 #define SPK_VAL_LIST_MAX  12u
+#define SPK_VAL_CELLS_MAX 4u
+
+/* Which battery a cell is. */
+typedef enum {
+    SPK_CELL_MAIN = 0,   /* the device's only battery */
+    SPK_CELL_LEFT,       /* left earbud */
+    SPK_CELL_RIGHT,      /* right earbud */
+    SPK_CELL_CASE,       /* charging case */
+    SPK_CELL_COUNT
+} spk_cell_t;
+
+/* Whether a cell is charging. */
+typedef enum { SPK_CHG_UNKNOWN = 0, SPK_CHG_NO, SPK_CHG_YES } spk_charging_t;
+
+typedef struct {
+    uint8_t cell;        /* spk_cell_t */
+    uint8_t percent;     /* 0..100 */
+    uint8_t charging;    /* spk_charging_t */
+} spk_battery_cell_t;
 
 typedef struct {
     uint8_t kind;                 /* spk_val_kind_t */
@@ -44,6 +64,7 @@ typedef struct {
         } i;
         char text[SPK_VAL_TEXT_MAX];
         int16_t list[SPK_VAL_LIST_MAX];
+        spk_battery_cell_t cells[SPK_VAL_CELLS_MAX];   /* CELLS: n entries, each cell at most once */
     };
 } spk_value_t;
 
@@ -54,8 +75,19 @@ typedef struct {
     spk_value_t v[SPK_CAP_COUNT];
 } spk_state_t;
 
-/* "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve", "hq_codec"; "?" otherwise. */
+/* "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve", "hq_codec", "firmware2"; "?"
+ * otherwise. */
 const char *spk_cap_name(spk_cap_t c);
+
+/* "battery", "left", "right", "case"; "?" otherwise. */
+const char *spk_cell_name(spk_cell_t c);
+
+/* Puts percent (and charging) of cell into v, which becomes CELLS: replaces that cell's entry or adds one.
+ * False when the list is full or cell or percent is out of range. */
+bool spk_cells_put(spk_value_t *v, spk_cell_t cell, int percent, spk_charging_t charging);
+
+/* The entry of cell in v (CELLS), or NULL. */
+spk_battery_cell_t *spk_cells_find(spk_value_t *v, spk_cell_t cell);
 
 /* The capability called name, or SPK_CAP_COUNT. */
 spk_cap_t spk_cap_by_name(const char *name);

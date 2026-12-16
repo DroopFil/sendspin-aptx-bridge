@@ -87,10 +87,12 @@ static void test_parse_device_info(void)
     spk_state_t st;
     decode_fixture(&st);
     CHECK_EQ(st.valid, DEVINFO_CAPS);
-    CHECK_EQ(st.v[SPK_CAP_BATTERY].kind, SPK_VAL_INT);
-    CHECK_EQ(st.v[SPK_CAP_BATTERY].i.v, 60);
-    CHECK_EQ(st.v[SPK_CAP_BATTERY].i.min, 0);
-    CHECK_EQ(st.v[SPK_CAP_BATTERY].i.max, 100);
+    /* One battery: a single cell of the device itself, charging not reported. */
+    CHECK_EQ(st.v[SPK_CAP_BATTERY].kind, SPK_VAL_CELLS);
+    CHECK_EQ(st.v[SPK_CAP_BATTERY].n, 1);
+    CHECK_EQ(st.v[SPK_CAP_BATTERY].cells[0].cell, SPK_CELL_MAIN);
+    CHECK_EQ(st.v[SPK_CAP_BATTERY].cells[0].percent, 60);
+    CHECK_EQ(st.v[SPK_CAP_BATTERY].cells[0].charging, SPK_CHG_UNKNOWN);
     CHECK_EQ(st.v[SPK_CAP_VOLUME].i.v, 9);
     CHECK_EQ(st.v[SPK_CAP_VOLUME].i.min, 0);
     CHECK_EQ(st.v[SPK_CAP_VOLUME].i.max, 16);
@@ -320,7 +322,7 @@ static void test_transcript(void)
         CHECK(answered);
         CHECK_EQ(rx.skipped, 0);
         CHECK_EQ(st.valid, DEVINFO_CAPS);
-        CHECK_EQ(st.v[SPK_CAP_BATTERY].i.v, 60);
+        CHECK_EQ(st.v[SPK_CAP_BATTERY].cells[0].percent, 60);
         CHECK_EQ(st.supported, DEVINFO_CAPS);
         CHECK_EQ(st.settable, B(SPK_CAP_VOLUME) | B(SPK_CAP_EQ_PRESET) | B(SPK_CAP_EQ_CURVE));
     }

@@ -39,12 +39,20 @@ typedef struct {
  * idle timer with spk_ctl_idle_arm() when it is done listening. A driver is
  * required to send; without one, opening requires a locator with a channel
  * or a UUID. Errors as speaker_ctl_query(); ESP_ERR_INVALID_ARG when the
- * channel is open on another channel than o->loc.channel.
+ * channel is open on another channel than o->loc.channel. Counts as a
+ * request of a person for the identification (spk_ctl_identify()).
  */
 esp_err_t spk_ctl_run(const spk_ctl_opts_t *o, bool diagnostic, bool send, spk_ctl_result_t *res);
 
-/* Identifies the speaker if needed; copies the identity and the chosen driver and rule. */
-esp_err_t spk_ctl_identify(spk_identity_t *id, const spk_driver_t **drv, const spk_match_t **rule);
+/*
+ * Identifies the speaker if that is due, as a request of a person (it tries
+ * again even after the attempts of the link ran out); copies the identity,
+ * the chosen driver and rule, and while the speaker is not identified yet
+ * why (a static text, else NULL). ESP_OK: settled; ESP_ERR_NOT_FINISHED:
+ * not identified yet; ESP_ERR_INVALID_STATE: no link.
+ */
+esp_err_t spk_ctl_identify(spk_identity_t *id, const spk_driver_t **drv, const spk_match_t **rule,
+                           const char **why);
 
 /* The last known state as decoded by drv: values decoded by another driver (one forced with the
  * console's override, or the chosen one after it) are left out. speaker_ctl_get_state() is this for

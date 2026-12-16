@@ -9,9 +9,51 @@
 const char *spk_cap_name(spk_cap_t c)
 {
     static const char *const k_names[SPK_CAP_COUNT] = {
-        "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve", "hq_codec",
+        "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve", "hq_codec", "firmware2",
     };
     return (unsigned)c < SPK_CAP_COUNT ? k_names[c] : "?";
+}
+
+const char *spk_cell_name(spk_cell_t c)
+{
+    static const char *const k_names[SPK_CELL_COUNT] = { "battery", "left", "right", "case" };
+    return (unsigned)c < SPK_CELL_COUNT ? k_names[c] : "?";
+}
+
+spk_battery_cell_t *spk_cells_find(spk_value_t *v, spk_cell_t cell)
+{
+    if (v == NULL || v->kind != SPK_VAL_CELLS) {
+        return NULL;
+    }
+    for (unsigned i = 0; i < v->n && i < SPK_VAL_CELLS_MAX; i++) {
+        if (v->cells[i].cell == (uint8_t)cell) {
+            return &v->cells[i];
+        }
+    }
+    return NULL;
+}
+
+bool spk_cells_put(spk_value_t *v, spk_cell_t cell, int percent, spk_charging_t charging)
+{
+    if (v == NULL || (unsigned)cell >= SPK_CELL_COUNT || percent < 0 || percent > 100 ||
+        (unsigned)charging > SPK_CHG_YES) {
+        return false;
+    }
+    if (v->kind != SPK_VAL_CELLS) {
+        memset(v, 0, sizeof(*v));
+        v->kind = SPK_VAL_CELLS;
+    }
+    spk_battery_cell_t *e = spk_cells_find(v, cell);
+    if (e == NULL) {
+        if (v->n >= SPK_VAL_CELLS_MAX) {
+            return false;
+        }
+        e = &v->cells[v->n++];
+        e->cell = (uint8_t)cell;
+    }
+    e->percent = (uint8_t)percent;
+    e->charging = (uint8_t)charging;
+    return true;
 }
 
 spk_cap_t spk_cap_by_name(const char *name)

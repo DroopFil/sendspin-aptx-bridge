@@ -263,6 +263,13 @@ static void print_state(const spk_driver_t *drv, const spk_state_t *st)
             if (c == SPK_CAP_EQ_CURVE && pos < (int)sizeof(line) - 4) {
                 snprintf(line + pos, sizeof(line) - pos, " dB");
             }
+        } else if (v->kind == SPK_VAL_CELLS) {
+            for (unsigned i = 0; i < v->n && i < SPK_VAL_CELLS_MAX && pos < (int)sizeof(line) - 32; i++) {
+                const spk_battery_cell_t *e = &v->cells[i];
+                pos += snprintf(line + pos, sizeof(line) - pos, "%s%s %u%%%s", i ? ", " : "",
+                                spk_cell_name((spk_cell_t)e->cell), e->percent,
+                                e->charging == SPK_CHG_YES ? " charging" : e->charging == SPK_CHG_NO ? " not charging" : "");
+            }
         }
         printf("%s\n", line);
     }
@@ -287,6 +294,11 @@ static bool reply_common_err(const char *sub, esp_err_t err)
         cfg_console_reply(false, "spk: no control for this speaker; 'spk id' and 'spk sdp' show what it offers");
         return true;
     }
+    if (err == ESP_ERR_NOT_FINISHED) {
+        cfg_console_reply(false, "spk %s: the speaker is not identified yet; tried again by the next query or "
+                                 "'spk id'", sub);
+        return true;
+    }
     if (err == ESP_ERR_INVALID_ARG) {
         cfg_console_reply(false, "spk: channel open on another channel or transport; 'spk close' first");
         return true;
@@ -305,7 +317,8 @@ static void cmd_id(void)
     spk_identity_t *id = &s_id;
     const spk_driver_t *drv = NULL;
     const spk_match_t *rule = NULL;
-    esp_err_t err = spk_ctl_identify(id, &drv, &rule);
+    const char *why = NULL;
+    esp_err_t err = spk_ctl_identify(id, &drv, &rule, &why);
     if (err == ESP_ERR_INVALID_STATE) {
         reply_common_err("id", err);
         return;
@@ -320,11 +333,13 @@ static void cmd_id(void)
         print_uuid("spk: service class ", id->uuid_be[i]);
     }
     if (drv) {
-        cfg_console_reply(true, "spk id: driver %s, model %s%s", drv->name, rule && rule->model ? rule->model : "?",
-                          err == ESP_OK ? "" : ", service listing failed");
+        cfg_console_reply(true, "spk id: driver %s, model %s%s%s%s", drv->name, rule && rule->model ? rule->model : "?",
+                          rule && rule->probe ? ", confirmed by its reply" : "", why ? "; " : "", why ? why : "");
+    } else if (err == ESP_ERR_NOT_FINISHED) {
+        cfg_console_reply(false, "spk id: not identified yet: %s; tried again by the next query",
+                          why ? why : "no answer");
     } else {
-        cfg_console_reply(err == ESP_OK, "spk id: no control%s",
-                          err == ESP_OK ? "" : ", service listing failed");
+        cfg_console_reply(true, "spk id: no control%s%s", why ? "; attempts ran out: " : "", why ? why : "");
     }
 }
 
@@ -455,13 +470,13 @@ static void cmd_close(void)
 static const spk_setting_t *setting_for(const char *sub, spk_cap_t cap)
 {
     const spk_driver_t *drv = NULL;
-    esp_err_t err = spk_ctl_identify(NULL, &drv, NULL);
+    esp_err_t err = spk_ctl_identify(NULL, &drv, NULL, NULL);
     if (err == ESP_ERR_INVALID_STATE) {
         reply_common_err(sub, err);
         return NULL;
     }
     if (drv == NULL) {
-        reply_common_err(sub, ESP_ERR_NOT_SUPPORTED);
+        reply_common_err(sub, err == ESP_ERR_NOT_FINISHED ? err : ESP_ERR_NOT_SUPPORTED);
         return NULL;
     }
     const spk_request_t *row = spk_link_write_row(drv, cap);
@@ -567,7 +582,7 @@ static void do_set(const char *sub, spk_cap_t cap, int argc, char **argv)
     }
     spk_set_result_t r = speaker_ctl_set(cap, &v);
     const spk_driver_t *drv = NULL;
-    spk_ctl_identify(NULL, &drv, NULL);
+    spk_ctl_identify(NULL, &drv, NULL, NULL);
     speaker_ctl_get_state(&s_st);
     s_st.valid &= SPK_CAP_BIT(cap);
     print_state(drv, &s_st);
@@ -595,9 +610,9 @@ static void cmd_set(int argc, char **argv)
 {
     if (argc == 0) {
         const spk_driver_t *drv = NULL;
-        esp_err_t err = spk_ctl_identify(NULL, &drv, NULL);
+        esp_err_t err = spk_ctl_identify(NULL, &drv, NULL, NULL);
         if (err == ESP_ERR_INVALID_STATE || drv == NULL) {
-            reply_common_err("set", drv == NULL && err != ESP_ERR_INVALID_STATE ? ESP_ERR_NOT_SUPPORTED : err);
+            reply_common_err("set", drv == NULL && err == ESP_OK ? ESP_ERR_NOT_SUPPORTED : err);
             return;
         }
         unsigned n = 0;
@@ -640,7 +655,7 @@ static void cmd_eq(int argc, char **argv)
         return;
     }
     const spk_driver_t *drv = NULL;
-    spk_ctl_identify(NULL, &drv, NULL);
+    spk_ctl_identify(NULL, &drv, NULL, NULL);
     unsigned settable = 0;
     for (int c = SPK_CAP_EQ_PRESET; c <= SPK_CAP_EQ_CURVE; c++) {
         const spk_request_t *row = spk_link_write_row(drv, (spk_cap_t)c);

@@ -9,7 +9,8 @@
  * Built only with CONFIG_SPEAKER_CTL (on in the product configuration,
  * sdkconfig.defaults). The speaker is identified
  * from its service records at the first query of a link, not at
- * connection. The control channel is opened on demand, over the existing
+ * connection; an identification that failed for a transport reason is
+ * tried again by later queries, a bounded number of times (spk_ident.h). The control channel is opened on demand, over the existing
  * link and bond of the audio connection that bt_source holds, and closed
  * again after CONFIG_SPEAKER_CTL_IDLE_S seconds without a query or write.
  *
@@ -49,8 +50,11 @@ void speaker_ctl_link_event(bool up);
  * was not done for this link, opens the channel if it is closed, sends the
  * read requests that cover caps and waits for the replies.
  * Returns ESP_ERR_INVALID_STATE (no audio link), ESP_ERR_NOT_SUPPORTED (no
- * driver for this speaker), ESP_ERR_NOT_FOUND (control service not found),
- * ESP_ERR_TIMEOUT (no reply) or ESP_OK.
+ * driver for this speaker), ESP_ERR_NOT_FINISHED (not identified yet: the
+ * identification failed for a transport reason and a later query tries
+ * again), ESP_ERR_NOT_FOUND (control service not found), ESP_ERR_TIMEOUT
+ * (no reply) or ESP_OK. This is an automatic query: once the attempts of
+ * the link ran out it does not identify again.
  */
 esp_err_t speaker_ctl_query(uint32_t caps, spk_state_t *out);
 

@@ -9,7 +9,9 @@
  *   - Queries and writes (speaker_ctl_query, speaker_ctl_set, the console)
  *     run in the caller's task, one at a time (s_run), with one request in
  *     flight. They identify the speaker, open the channel, send the
- *     requests and wait for the replies.
+ *     requests and wait for the replies. An identification that failed for
+ *     a transport reason is tried again by the next one (spk_ident.h); a
+ *     result that belongs to a link that went down meanwhile is dropped.
  *   - The transport's events run in the stack's task. They only take the
  *     lock, cut frames, decode them into the state and set event bits.
  *   - speaker_ctl_link_event() runs in bt_source's event callback and only
@@ -44,6 +46,7 @@
 #include "speaker_ctl.h"
 #include "speaker_ctl_priv.h"
 #include "spk_diag.h"
+#include "spk_ident.h"
 #include "spk_link.h"
 #include "spk_registry.h"
 #include "spk_sdp.h"
@@ -53,6 +56,7 @@
 static const char *TAG = "spk";
 
 #define CLOSE_TIMEOUT_MS  10000   /* reply, echo and recheck times are in spk_set.h */
+#define PROBE_REPLY_MS    SPK_SET_REPLY_MS   /* a probe candidate's identification read: as any read */
 
 #define EVT_CLOSE  BIT0
 #define EVT_FRAME  BIT1
@@ -63,6 +67,8 @@ typedef struct {
     const spk_driver_t *drv;          /* cuts and decodes; NULL: chunks go to the capture unframed */
     const spk_request_t *pending;     /* request whose reply (or a write's echo) is awaited */
     bool pending_done;
+    bool recognised;                  /* the reply to pending is in the driver's layout (drv->recognise) */
+    uint16_t reply_len;               /* payload octets of the reply to pending */
 } spk_session_t;
 
 static SemaphoreHandle_t s_lock;      /* the state below */
@@ -78,9 +84,13 @@ static uint32_t s_opens;
 static uint32_t s_frames;
 static uint32_t s_refused;
 static bool s_selected;               /* the registry ran for this link */
-static bool s_have_id;                /* the service listing succeeded for this link */
-static const spk_driver_t *s_drv;     /* chosen driver; NULL: no control */
+static uint32_t s_link_gen;           /* counts links going down: a result of an earlier link is dropped */
+static spk_ident_t s_ident;           /* the identification of this link */
+static const char *s_ident_why;       /* while not identified: why the last attempt decided nothing */
+static const spk_driver_t *s_drv;     /* chosen driver; NULL: no control (or not identified yet) */
 static const spk_match_t *s_rule;
+static bool s_has_ctrl_uuid;          /* the service class s_rule matched: the channel is looked up by it */
+EXT_RAM_BSS_ATTR static uint8_t s_ctrl_uuid[16];
 EXT_RAM_BSS_ATTR static spk_identity_t s_id;
 EXT_RAM_BSS_ATTR static spk_state_t s_state;
 static const spk_driver_t *s_state_drv;   /* the driver whose replies the values of s_state are from */
@@ -89,6 +99,7 @@ static const spk_driver_t *s_state_drv;   /* the driver whose replies the values
 EXT_RAM_BSS_ATTR static bt_source_stats_t s_bt;
 EXT_RAM_BSS_ATTR static char s_cfg_name[CFG_SPEAKER_NAME_MAX];
 EXT_RAM_BSS_ATTR static spk_identity_t s_id_work;
+EXT_RAM_BSS_ATTR static spk_reg_result_t s_reg_work;
 EXT_RAM_BSS_ATTR static spk_ctl_result_t s_query_res;
 #if SPK_DIAG
 EXT_RAM_BSS_ATTR static char s_tx_hex[SPK_TX_MAX * 3 + 1];   /* the frame sent, for the console */
@@ -119,10 +130,16 @@ static void on_opened(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_open = true;
     s_opens++;
+    const bool orphan = s_sess == NULL;
     if (s_sess) {
         spk_rx_reset(&s_sess->rx);
     }
     xSemaphoreGive(s_lock);
+    if (orphan && s_idle_timer) {
+        /* Opened after the open was given up: the next query adopts it, else it is closed when idle. */
+        esp_timer_stop(s_idle_timer);
+        esp_timer_start_once(s_idle_timer, (uint64_t)CONFIG_SPEAKER_CTL_IDLE_S * 1000000ULL);
+    }
 }
 
 static void on_closed(bool by_peer)
@@ -162,6 +179,8 @@ static void on_data(const uint8_t *d, size_t n)
             if (ss->pending && (r == SPK_PARSE_OK || r == SPK_PARSE_BAD_CSUM) &&
                 ss->drv->is_reply(ss->pending, &f)) {
                 ss->pending_done = true;
+                ss->reply_len = (uint16_t)f.payload_len;
+                ss->recognised = r == SPK_PARSE_OK && ss->drv->recognise != NULL && ss->drv->recognise(&f);
             }
         }
     } else if (ss) {
@@ -239,13 +258,104 @@ bool spk_ctl_peer(uint8_t addr[6], int *state)
     return up;
 }
 
-/* Runs the service listing once per link, then the registry. */
-static esp_err_t identify(const uint8_t addr[6])
+static esp_err_t ensure_open(const spk_ctl_opts_t *o, const spk_driver_t *drv, const uint8_t addr[6]);
+static esp_err_t request(const spk_request_t *rq, const spk_setval_t *v, uint32_t timeout_ms, bool *sent);
+
+/* Records the chosen driver (c->drv NULL: no control) for the link of generation gen; keep_state keeps
+ * what a probe reply already decoded. False, with nothing recorded, when that link went down meanwhile. */
+static bool set_chosen(const spk_candidate_t *c, bool keep_state, uint32_t gen)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool done = s_have_id;
+    if (gen != s_link_gen) {
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+    s_selected = true;
+    s_drv = c->drv;
+    s_rule = c->rule;
+    s_has_ctrl_uuid = c->drv != NULL && c->has_uuid;
+    if (s_has_ctrl_uuid) {
+        memcpy(s_ctrl_uuid, c->uuid_be, sizeof(s_ctrl_uuid));
+    }
+    if (!keep_state) {
+        memset(&s_state, 0, sizeof(s_state));
+    }
+    s_state_drv = c->drv;   /* kept: what the probe decoded is the chosen driver's */
+    spk_link_caps(c->drv, &s_state.supported, &s_state.settable);
+    if (c->rule && c->rule->model) {
+        s_state.v[SPK_CAP_MODEL].kind = SPK_VAL_TEXT;
+        snprintf(s_state.v[SPK_CAP_MODEL].text, sizeof(s_state.v[SPK_CAP_MODEL].text), "%s", c->rule->model);
+        s_state.valid |= SPK_CAP_BIT(SPK_CAP_MODEL);
+        s_state.supported |= SPK_CAP_BIT(SPK_CAP_MODEL);
+    }
     xSemaphoreGive(s_lock);
-    if (done) {
+    return true;
+}
+
+/* The service's side of spk_registry_probe(); ctx is the speaker's address. Under s_run. */
+static bool probe_open(void *ctx, const spk_candidate_t *c)
+{
+    spk_ctl_opts_t o = { .have_loc = true };
+    o.loc.service_uuid_be = c->has_uuid ? c->uuid_be : NULL;
+    const esp_err_t err = ensure_open(&o, c->drv, (const uint8_t *)ctx);
+    if (err != ESP_OK) {
+        ESP_LOGI(TAG, "probe %s: %s (%s)", c->drv->name, spk_probe_outcome_name(SPK_PROBE_NOT_OPENED),
+                 esp_err_to_name(err));
+    }
+    return err == ESP_OK;
+}
+
+static spk_probe_outcome_t probe_identify(void *ctx, const spk_candidate_t *c, const spk_request_t *rq)
+{
+    (void)ctx;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_sess) {
+        s_sess->recognised = false;
+        s_sess->reply_len = 0;
+    }
+    xSemaphoreGive(s_lock);
+    const esp_err_t err = request(rq, NULL, PROBE_REPLY_MS, NULL);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool recognised = err == ESP_OK && s_sess != NULL && s_sess->recognised;
+    const unsigned len = err == ESP_OK && s_sess != NULL ? s_sess->reply_len : 0;
+    xSemaphoreGive(s_lock);
+    const spk_probe_outcome_t o = err != ESP_OK ? SPK_PROBE_NO_REPLY
+                                : recognised    ? SPK_PROBE_RECOGNISED
+                                                : SPK_PROBE_UNRECOGNISED;
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "probe %s: channel open, reply of %u octets, %s", c->drv->name, len,
+                 recognised ? "recognised" : "not recognised");
+    } else if (err == ESP_ERR_TIMEOUT) {
+        ESP_LOGI(TAG, "probe %s: channel open, no reply within %u ms", c->drv->name, (unsigned)PROBE_REPLY_MS);
+    } else {
+        ESP_LOGI(TAG, "probe %s: channel open, no reply (%s)", c->drv->name,
+                 err == ESP_ERR_INVALID_STATE ? "the channel closed" : esp_err_to_name(err));
+    }
+    return o;
+}
+
+static void probe_close(void *ctx)
+{
+    (void)ctx;
+    spk_ctl_close();
+}
+
+/*
+ * Identifies the speaker of this link when that is due (spk_ident.h):
+ * the service listing, the registry, and the probe when only probe rules
+ * matched. explicit_request: a person asked, which tries again even after
+ * the attempts of the link ran out. ESP_OK: settled (a driver, or no
+ * control); ESP_ERR_NOT_FINISHED: not identified yet; ESP_ERR_INVALID_STATE:
+ * the link went down meanwhile. A driver chosen by name while the listing
+ * fails is used meanwhile.
+ */
+static esp_err_t identify(const uint8_t addr[6], bool explicit_request)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool due = spk_ident_due(&s_ident, explicit_request);
+    const uint32_t gen = s_link_gen;
+    xSemaphoreGive(s_lock);
+    if (!due) {
         return ESP_OK;
     }
     spk_identity_t *id = &s_id_work;
@@ -254,29 +364,86 @@ static esp_err_t identify(const uint8_t addr[6])
     size_t nl = strnlen(s_cfg_name, sizeof(id->name) - 1);   /* a longer name is cut; prefixes still match */
     memcpy(id->name, s_cfg_name, nl);
     id->name[nl] = '\0';
-    esp_err_t err = spk_sdp_identify(addr, id);
-    const spk_match_t *rule = NULL;
-    const spk_driver_t *drv = spk_registry_match(spk_drivers, spk_drivers_n, id, &rule);
+    const esp_err_t lerr = spk_sdp_identify(addr, id);
+    spk_reg_result_t *rr = &s_reg_work;
+    spk_registry_select(spk_drivers, spk_drivers_n, id, rr);
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_id = *id;
-    s_drv = drv;
-    s_rule = rule;
-    s_selected = true;
-    s_have_id = err == ESP_OK;   /* a failed listing is repeated by the next query */
-    memset(&s_state, 0, sizeof(s_state));
-    s_state_drv = drv;
-    spk_link_caps(drv, &s_state.supported, &s_state.settable);
-    if (rule && rule->model) {
-        s_state.v[SPK_CAP_MODEL].kind = SPK_VAL_TEXT;
-        snprintf(s_state.v[SPK_CAP_MODEL].text, sizeof(s_state.v[SPK_CAP_MODEL].text), "%s", rule->model);
-        s_state.valid |= SPK_CAP_BIT(SPK_CAP_MODEL);
-        s_state.supported |= SPK_CAP_BIT(SPK_CAP_MODEL);
+    if (gen == s_link_gen) {
+        s_id = *id;
     }
     xSemaphoreGive(s_lock);
-    ESP_LOGI(TAG, "speaker identified: %s%s", drv ? drv->name : "no control",
-             err == ESP_OK ? "" : " (service listing failed)");
-    return err;
+    if (!set_chosen(&rr->chosen, false, gen)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    spk_attempt_t a = SPK_ATTEMPT_NO_CONTROL;
+    const char *why = NULL;
+    const spk_candidate_t *won = &rr->chosen;
+    if (lerr != ESP_OK) {
+        a = SPK_ATTEMPT_TRANSPORT;   /* repeated by the next query; a driver chosen by name serves meanwhile */
+        why = "service listing failed";
+    } else if (rr->chosen.drv != NULL) {
+        a = SPK_ATTEMPT_DRIVER;
+    } else if (rr->n_probe > 0) {
+        /* At most SPK_PROBE_MAX identification reads, one per candidate; the channel stays open for the
+         * driver that recognised its reply and is closed otherwise. */
+        const spk_probe_ops_t ops = {
+            .ctx = (void *)addr, .open = probe_open, .identify = probe_identify, .close = probe_close,
+        };
+        const int k = spk_registry_probe(rr, &ops);
+        if (k >= 0) {
+            a = SPK_ATTEMPT_DRIVER;
+            won = &rr->probe[k];
+            if (!set_chosen(won, true, gen)) {
+                return ESP_ERR_INVALID_STATE;
+            }
+            spk_ctl_idle_arm();   /* left open for the driver: closed when idle like after a query */
+        } else if (k == SPK_PROBE_RETRY) {
+            a = SPK_ATTEMPT_TRANSPORT;
+            why = "a candidate's channel did not open or its read got no reply";
+        }
+        /* Otherwise no control; what a candidate decoded was dropped with the state at the start. */
+    }
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (gen != s_link_gen) {
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    const spk_ident_phase_t ph = spk_ident_record(&s_ident, a);
+    const unsigned failed = s_ident.failed;
+    const bool gave_up = s_ident.gave_up;
+    s_ident_why = ph == SPK_IDENT_DONE && !gave_up ? NULL : why;
+    const spk_driver_t *drv = s_drv;
+    xSemaphoreGive(s_lock);
+    if (drv != NULL) {
+        ESP_LOGI(TAG, "speaker identified: %s, model %s%s%s", drv->name,
+                 won->rule && won->rule->model ? won->rule->model : "?",
+                 won->rule && won->rule->probe ? " (confirmed by its reply)" : "",
+                 lerr == ESP_OK ? "" : " (service listing failed: repeated by the next query)");
+    } else if (ph == SPK_IDENT_PENDING) {
+        ESP_LOGI(TAG, "speaker not identified yet: %s (attempt %u of %u on this link)", why, failed,
+                 (unsigned)SPK_IDENT_TRIES);
+    } else {
+        ESP_LOGI(TAG, "speaker identified: no control%s%s", gave_up ? "; attempts ran out: " : "",
+                 gave_up ? why : rr->n_probe ? " (no candidate recognised its reply)" : "");
+    }
+    return ph == SPK_IDENT_DONE ? ESP_OK : ESP_ERR_NOT_FINISHED;
+}
+
+/* A session for drv in external RAM, internal RAM as the fallback; NULL without memory. */
+static spk_session_t *session_new(const spk_driver_t *drv)
+{
+    spk_session_t *sess = heap_caps_calloc(1, sizeof(*sess), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (sess == NULL) {
+        sess = heap_caps_calloc(1, sizeof(*sess), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (sess != NULL) {
+        sess->drv = drv;
+        spk_rx_reset(&sess->rx);
+    }
+    return sess;
 }
 
 /* Opens the channel for drv unless it is open; switches an open session to drv. */
@@ -289,6 +456,7 @@ static esp_err_t ensure_open(const spk_ctl_opts_t *o, const spk_driver_t *drv, c
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool open = s_open;
     const spk_transport_t *open_tr = s_tr;
+    const bool orphan = open && s_sess == NULL;
     if (open && s_sess && s_sess->drv != drv) {
         s_sess->drv = drv;
         spk_rx_reset(&s_sess->rx);
@@ -300,10 +468,33 @@ static esp_err_t ensure_open(const spk_ctl_opts_t *o, const spk_driver_t *drv, c
             return ESP_ERR_INVALID_ARG;
         }
         esp_timer_stop(s_idle_timer);
+        if (orphan) {
+            /* The channel opened after its open had been given up, so it has no session: one is
+             * attached here, else every request on it would fail until the link drops. */
+            spk_session_t *sess = session_new(drv);
+            if (sess == NULL) {
+                return ESP_ERR_NO_MEM;
+            }
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            if (s_open && s_sess == NULL) {
+                s_sess = sess;
+                sess = NULL;
+            }
+            const bool still_open = s_open;
+            xSemaphoreGive(s_lock);
+            heap_caps_free(sess);
+            if (!still_open) {
+                return ESP_ERR_INVALID_STATE;
+            }
+        }
         return ESP_OK;
     }
 
-    spk_locator_t loc = { .service_uuid_be = drv ? drv->service_uuid_be : NULL };
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool use_matched = s_has_ctrl_uuid && drv != NULL && drv == s_drv;
+    xSemaphoreGive(s_lock);
+    /* The service class the rule matched (a family rule may match another model's), else the driver's. */
+    spk_locator_t loc = { .service_uuid_be = use_matched ? s_ctrl_uuid : drv ? drv->service_uuid_be : NULL };
     if (o->have_loc) {
         loc.channel = o->loc.channel;
         if (o->loc.service_uuid_be) {
@@ -314,15 +505,10 @@ static esp_err_t ensure_open(const spk_ctl_opts_t *o, const spk_driver_t *drv, c
         return ESP_ERR_NOT_SUPPORTED;
     }
     spk_capture_open();
-    spk_session_t *sess = heap_caps_calloc(1, sizeof(*sess), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (sess == NULL) {
-        sess = heap_caps_calloc(1, sizeof(*sess), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+    spk_session_t *sess = session_new(drv);
     if (sess == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    sess->drv = drv;
-    spk_rx_reset(&sess->rx);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_sess = sess;
     s_tr = tr;
@@ -417,7 +603,8 @@ static esp_err_t request(const spk_request_t *rq, const spk_setval_t *v, uint32_
     return err;
 }
 
-static esp_err_t run(const spk_ctl_opts_t *o, uint32_t caps, bool diagnostic, bool send, spk_ctl_result_t *res)
+static esp_err_t run(const spk_ctl_opts_t *o, uint32_t caps, bool diagnostic, bool send, bool explicit_request,
+                     spk_ctl_result_t *res)
 {
     static const spk_ctl_opts_t k_none = { 0 };
     if (o == NULL) {
@@ -428,13 +615,16 @@ static esp_err_t run(const spk_ctl_opts_t *o, uint32_t caps, bool diagnostic, bo
     if (!spk_ctl_peer(addr, NULL)) {
         return ESP_ERR_INVALID_STATE;
     }
-    identify(addr);
+    const esp_err_t ierr = identify(addr, explicit_request);
+    if (ierr == ESP_ERR_INVALID_STATE) {
+        return ierr;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const spk_driver_t *drv = o->force_drv ? o->force_drv : s_drv;
     xSemaphoreGive(s_lock);
     res->drv = drv;
     if (drv == NULL && (send || !o->have_loc)) {
-        return ESP_ERR_NOT_SUPPORTED;
+        return ierr == ESP_ERR_NOT_FINISHED ? ESP_ERR_NOT_FINISHED : ESP_ERR_NOT_SUPPORTED;
     }
     esp_err_t err = ensure_open(o, drv, addr);
     if (err != ESP_OK) {
@@ -467,17 +657,21 @@ static esp_err_t run(const spk_ctl_opts_t *o, uint32_t caps, bool diagnostic, bo
 esp_err_t spk_ctl_run(const spk_ctl_opts_t *o, bool diagnostic, bool send, spk_ctl_result_t *res)
 {
     xSemaphoreTakeRecursive(s_run, portMAX_DELAY);
-    esp_err_t err = run(o, SPK_CAPS_ALL, diagnostic, send, res);
+    esp_err_t err = run(o, SPK_CAPS_ALL, diagnostic, send, true, res);
     xSemaphoreGiveRecursive(s_run);
     return err;
 }
 
-esp_err_t spk_ctl_identify(spk_identity_t *id, const spk_driver_t **drv, const spk_match_t **rule)
+esp_err_t spk_ctl_identify(spk_identity_t *id, const spk_driver_t **drv, const spk_match_t **rule,
+                           const char **why)
 {
     xSemaphoreTakeRecursive(s_run, portMAX_DELAY);
     uint8_t addr[6];
-    esp_err_t err = spk_ctl_peer(addr, NULL) ? identify(addr) : ESP_ERR_INVALID_STATE;
+    esp_err_t err = spk_ctl_peer(addr, NULL) ? identify(addr, true) : ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (why) {
+        *why = s_ident_why;
+    }
     if (id) {
         *id = s_id;
     }
@@ -625,7 +819,9 @@ static spk_set_result_t set_locked(spk_cap_t cap, const spk_setval_t *v)
     if (!spk_ctl_peer(addr, NULL)) {
         return SPK_SET_NO_LINK;
     }
-    identify(addr);
+    if (identify(addr, true) == ESP_ERR_INVALID_STATE) {
+        return SPK_SET_NO_LINK;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const spk_driver_t *drv = s_drv;
     xSemaphoreGive(s_lock);
@@ -684,12 +880,16 @@ void speaker_ctl_link_event(bool up)
         return;
     }
     if (!up) {
-        /* Another speaker may connect next: identify again at the next query. */
+        /* Another speaker may connect next: identify again at the next query. A query still running
+         * for this link drops what it finds (s_link_gen). */
         xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_link_gen++;
         s_selected = false;
-        s_have_id = false;
+        spk_ident_reset(&s_ident);
+        s_ident_why = NULL;
         s_drv = NULL;
         s_rule = NULL;
+        s_has_ctrl_uuid = false;
         xSemaphoreGive(s_lock);
     }
 }
@@ -700,7 +900,7 @@ esp_err_t speaker_ctl_query(uint32_t caps, spk_state_t *out)
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTakeRecursive(s_run, portMAX_DELAY);
-    esp_err_t err = run(NULL, caps, false, true, &s_query_res);
+    esp_err_t err = run(NULL, caps, false, true, false, &s_query_res);
     xSemaphoreGiveRecursive(s_run);
     if (out) {
         speaker_ctl_get_state(out);
