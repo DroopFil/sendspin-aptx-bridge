@@ -1,0 +1,7 @@
+# micro-flac comes into the firmware as a dependency of the Sendspin library
+# only under a Kconfig rule, which the component manager does not evaluate in
+# its first pass; without a lock file from an earlier build, this component's
+# requirement on it would be unknown and the configure step would fail. Named
+# here at the version the Sendspin library resolves to (dependencies.lock).
+dependencies:
+  esphome/micro-flac: "0.3.2"
