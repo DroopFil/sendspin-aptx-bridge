@@ -129,6 +129,62 @@ target_include_directories(speaker_ctl_host PUBLIC
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/include")
 target_compile_options(speaker_ctl_host PRIVATE -Wall -Wextra -Werror)
 
+# components/ldac: the vendored library's encoder layer (libldac/src/ldaclib.c,
+# a unity file) and the frame-level wrapper, in the variants the component
+# can be built in, with the component's own options (-O2, no fused
+# multiply-add):
+#   ldac_host         float build
+#   ldac_host_fixed   fixed-point build (-D_32BIT_FIXED_POINT)
+#   ldac_host_sqrtf   float build with the forced include port/ldac_port.h
+#                     that maps the library's sqrt() to sqrtf()
+set(LDAC_DIR "${FIRMWARE_COMPONENTS_DIR}/ldac")
+foreach(lib ldac_host ldac_host_fixed ldac_host_sqrtf)
+    add_library(${lib} STATIC
+        "${LDAC_DIR}/libldac/src/ldaclib.c"
+        "${LDAC_DIR}/ldac_enc.c"
+        "${LDAC_DIR}/port/ldac_state_pool.c")
+    target_include_directories(${lib}
+        PUBLIC "${LDAC_DIR}/include"
+        PRIVATE "${LDAC_DIR}/libldac/inc" "${LDAC_DIR}/libldac/src" "${LDAC_DIR}/port")
+    target_compile_options(${lib} PRIVATE -O2 -ffp-contract=off -ffunction-sections -fdata-sections)
+    target_link_libraries(${lib} PUBLIC m)
+endforeach()
+# The float build as the firmware builds it (the port, LDAC_PORT): the
+# library from port/ldaclib.c and the patched library files it includes
+# (port_patch.cmake), found before the vendored ones, with the per-frame
+# tables copied while an encoder is open; every float reference comparison
+# runs through the port and the copies.
+include("${LDAC_DIR}/port_patch.cmake")
+ldac_port_sources("${CMAKE_CURRENT_BINARY_DIR}/ldac_port_src")
+target_sources(ldac_host PRIVATE "${LDAC_DIR}/port/ldaclib.c")
+get_target_property(_ldac_host_srcs ldac_host SOURCES)
+list(REMOVE_ITEM _ldac_host_srcs "${LDAC_DIR}/libldac/src/ldaclib.c")
+set_target_properties(ldac_host PROPERTIES SOURCES "${_ldac_host_srcs}")
+target_include_directories(ldac_host BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ldac_port_src")
+target_compile_definitions(ldac_host PRIVATE LDAC_PORT=1 LDAC_PORT_CHECK_STATUS=1 LDAC_PORT_CHECK_ALLOC=1)
+target_compile_definitions(ldac_host_fixed PRIVATE _32BIT_FIXED_POINT)
+target_compile_definitions(ldac_host_sqrtf PRIVATE LDAC_PORT_SQRT_SINGLE)
+target_compile_options(ldac_host_sqrtf PRIVATE -include "${LDAC_DIR}/port/ldac_port.h")
+# ldac_host_io: ldac_host as a revision 1 image builds it with
+# CONFIG_LDAC_LIB_NO_PSRAM_FIX (LDAC_ENC_INTERNAL_IO): the wrapper keeps every
+# address the library touches internal; the test defines which addresses
+# count as internal (ldac_enc_host_internal()).
+add_library(ldac_host_io STATIC
+    "${LDAC_DIR}/port/ldaclib.c"
+    "${LDAC_DIR}/ldac_enc.c"
+    "${LDAC_DIR}/port/ldac_state_pool.c")
+target_include_directories(ldac_host_io
+    PUBLIC "${LDAC_DIR}/include"
+    PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ldac_port_src" "${LDAC_DIR}/libldac/inc" "${LDAC_DIR}/libldac/src"
+            "${LDAC_DIR}/port")
+target_compile_options(ldac_host_io PRIVATE -O2 -ffp-contract=off -ffunction-sections -fdata-sections)
+target_compile_definitions(ldac_host_io PRIVATE LDAC_PORT=1 LDAC_ENC_INTERNAL_IO=1)
+target_link_libraries(ldac_host_io PUBLIC m)
+# The wrapper is project code: full warnings. The vendored library is
+# compiled as published.
+set_source_files_properties("${LDAC_DIR}/ldac_enc.c" "${LDAC_DIR}/port/ldac_state_pool.c"
+    PROPERTIES COMPILE_OPTIONS "${HOST_COMPONENT_WARNINGS}")
+
 # --- Test groups --------------------------------------------------------------
 
 add_subdirectory(freeaptx)
@@ -137,6 +193,7 @@ add_subdirectory(audio_pipe)
 add_subdirectory(config)
 add_subdirectory(speaker_ctl)
 add_subdirectory(tools)
+add_subdirectory(ldac)
 add_subdirectory(board_modem)
 add_subdirectory(flac_stream)
 add_subdirectory(fastaead)

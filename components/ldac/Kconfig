@@ -1,0 +1,19 @@
+config LDAC_LIB_NO_PSRAM_FIX
+    bool
+    default y
+    depends on SPIRAM_CACHE_WORKAROUND
+    help
+        Chips older than revision 3 need the external RAM cache workaround,
+        which puts a memory barrier after the stores of all code; in the
+        encoder library's inner loops that costs a noticeable part of every
+        frame. The workaround is needed only by code that may read or write
+        external RAM, so the library is compiled without it, and the wrapper
+        makes sure the library never sees an address in external RAM: its
+        handle, context and state come from internal RAM (an open fails
+        otherwise), the tables it reads are in flash or internal RAM, and a
+        frame's input and output that lie in external RAM (the stream's PCM
+        buffer when it fell back there, the Bluetooth packet buffer) are
+        copied through internal scratch in the context. Costs 336 bytes of
+        internal RAM in the context and a copy of each frame's input and
+        output where they are external. Builds for later chips have no
+        workaround and do not have this symbol.

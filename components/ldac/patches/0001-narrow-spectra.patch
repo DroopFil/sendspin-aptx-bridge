@@ -1,0 +1,59 @@
+Store the quantised spectra as short
+
+The library writes every element of a_qspec and a_rspec through a cast to
+short (quant_ldac.c), so storing them as short keeps every value and
+halves their storage: 2 KB less encoder state per stereo stream. The
+pointers quant_ldac.c takes to those arrays are typed to match. The
+bitstream is unchanged (host tests ldac.wrapper_matches_stock.*).
+
+--- a/ldac.h
++++ b/ldac.h
+@@ -13,6 +13,7 @@
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  */
++/* Modified by this project: quantised spectra stored as short (components/ldac/patches/0001). */
+ 
+ #ifndef _LDAC_H
+ #define _LDAC_H
+@@ -197,8 +198,8 @@
+     int a_idwl2[LDAC_MAXNQUS];
+     int a_addwl[LDAC_MAXNQUS];
+     int a_tmp[LDAC_MAXNQUS];
+-    int a_qspec[LDAC_MAXLSU];
+-    int a_rspec[LDAC_MAXLSU];
++    short a_qspec[LDAC_MAXLSU];
++    short a_rspec[LDAC_MAXLSU];
+     AB *p_ab;
+     ACSUB *p_acsub;
+ };
+--- a/quant_ldac.c
++++ b/quant_ldac.c
+@@ -13,6 +13,7 @@
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  */
++/* Modified by this project: quantised spectra stored as short (components/ldac/patches/0001). */
+ 
+ #include "ldac.h"
+ 
+@@ -97,7 +98,7 @@
+     int i;
+     int isp = ga_isp_ldac[iqu];
+     int nsps = ga_nsps_ldac[iqu];
+-    int *p_qspec = p_ac->a_qspec+isp;
++    short *p_qspec = p_ac->a_qspec+isp;
+     SCALAR qf = ga_qf_ldac[p_ac->a_idwl1[iqu]];
+     SCALAR *p_nspec = p_ac->p_acsub->a_spec+isp;
+ 
+@@ -138,8 +139,8 @@
+     int i;
+     int isp = ga_isp_ldac[iqu];
+     int nsps = ga_nsps_ldac[iqu];
+-    int *p_qspec = p_ac->a_qspec+isp;
+-    int *p_rspec = p_ac->a_rspec+isp;
++    short *p_qspec = p_ac->a_qspec+isp;
++    short *p_rspec = p_ac->a_rspec+isp;
+     SCALAR ldqspec;
+     SCALAR iqf = ga_iqf_ldac[LDAC_MAXIDWL1];
+     SCALAR rqsf = ga_qf_ldac[p_ac->a_idwl2[iqu]] * ga_irsf_ldac[LDAC_MAXIDWL1]

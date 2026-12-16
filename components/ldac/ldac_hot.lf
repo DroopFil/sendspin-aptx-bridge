@@ -1,0 +1,33 @@
+# The small tables the LDAC encoder reads on every frame that the port does
+# not copy into internal RAM at open (port/ldac_hot_tables.h): the bit
+# allocation's cost table and unit classes, the scale factor code lengths
+# and Huffman tables, the unit layout, word lengths, 2-dimensional spectrum
+# codes, quantisation factors and block setting, about 1 KB. Code and tables
+# used once per packet are evicted between packets by the other tasks'
+# flash and external-RAM traffic and fetched again every packet; a table
+# costs a refill per cache line it is read from, the same as code, in far
+# fewer bytes. The port's own tables exist only in the float build; in a
+# fixed-point development build those entries match nothing.
+[mapping:ldac_hot_rodata]
+archive: libldac.a
+entries:
+    ldaclib:ga_port_cost_ldac (noflash_data)
+    ldaclib:ga_port_idsp_end_ldac (noflash_data)
+    ldaclib:ga_nqus_ldac (noflash_data)
+    ldaclib:sa_bitlen_maxdif_0_ldac (noflash_data)
+    ldaclib:sa_bitlen_maxdif_1_ldac (noflash_data)
+    ldaclib:sa_bitlen_absmax_2_ldac (noflash_data)
+    ldaclib:sa_hc_sf0_blen3_ldac (noflash_data)
+    ldaclib:sa_hc_sf0_blen4_ldac (noflash_data)
+    ldaclib:sa_hc_sf0_blen5_ldac (noflash_data)
+    ldaclib:sa_hc_sf1_blen2_ldac (noflash_data)
+    ldaclib:sa_hc_sf1_blen3_ldac (noflash_data)
+    ldaclib:sa_hc_sf1_blen4_ldac (noflash_data)
+    ldaclib:sa_hc_sf1_blen5_ldac (noflash_data)
+    ldaclib:ga_isp_ldac (noflash_data)
+    ldaclib:ga_nsps_ldac (noflash_data)
+    ldaclib:ga_idsp_ldac (noflash_data)
+    ldaclib:ga_wl_ldac (noflash_data)
+    ldaclib:ga_2dimenc_spec_ldac (noflash_data)
+    ldaclib:ga_qf_ldac (noflash_data)
+    ldaclib:gaa_block_setting_ldac (noflash_data)

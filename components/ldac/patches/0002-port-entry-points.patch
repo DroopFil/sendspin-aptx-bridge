@@ -1,0 +1,113 @@
+Rename the library functions the port replaces
+
+Each definition the port replaces (port/ldac_bitalloc.h, ldac_sfc.h,
+ldac_pack.h) gets the suffix _stock, and the two library entry points the
+port wraps get the suffix _lib. Only the definitions change: the library's
+own calls keep the original names, which port/ldaclib.c maps to the port's
+functions with plain macros, so a reader of the patched file sees which
+function runs at each call. The renamed functions stay compiled: the host
+build calls them to check the port on every frame (LDAC_PORT_CHECK_ALLOC),
+and the benchmark's profile can select them.
+
+--- a/bitalloc_ldac.c
++++ b/bitalloc_ldac.c
+@@ -13,6 +13,7 @@
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  */
++/* Modified by this project: library functions the port replaces renamed (components/ldac/patches/0002). */
+ 
+ #include "ldac.h"
+ 
+@@ -21,7 +22,7 @@
+ /***************************************************************************************************
+     Subfunction: Calculate Bits for Audio Block
+ ***************************************************************************************************/
+-static int encode_audio_block_a_ldac(
++static int encode_audio_block_a_ldac_stock(
+ AB *p_ab, 
+ int hqu)
+ {
+--- a/bitalloc_sub_ldac.c
++++ b/bitalloc_sub_ldac.c
+@@ -13,6 +13,7 @@
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  */
++/* Modified by this project: library functions the port replaces renamed (components/ldac/patches/0002). */
+ 
+ #include "ldac.h"
+ 
+@@ -226,7 +227,7 @@
+ /***************************************************************************************************
+     Calculate Bits for Scale Factor Data
+ ***************************************************************************************************/
+-static int encode_scale_factor_ldac(
++static int encode_scale_factor_ldac_stock(
+ AC *p_ac)
+ {
+     SFCINF a_sfcinf[LDAC_NSFCMODE];
+--- a/pack_ldac.c
++++ b/pack_ldac.c
+@@ -13,13 +13,14 @@
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  */
++/* Modified by this project: library functions the port replaces renamed (components/ldac/patches/0002). */
+ 
+ #include "ldac.h"
+ 
+ /***************************************************************************************************
+     Pack and Store from MSB
+ ***************************************************************************************************/
+-static void pack_store_ldac(
++static void pack_store_ldac_stock(
+ int idata,
+ int nbits,
+ STREAM *p_block,
+@@ -282,7 +283,7 @@
+ /***************************************************************************************************
+     Pack Spectrum Data
+ ***************************************************************************************************/
+-static void pack_spectrum_ldac(
++static void pack_spectrum_ldac_stock(
+ AC *p_ac,
+ STREAM *p_stream,
+ int *p_loc)
+@@ -330,7 +331,7 @@
+ /***************************************************************************************************
+     Pack Residual Data
+ ***************************************************************************************************/
+-static void pack_residual_ldac(
++static void pack_residual_ldac_stock(
+ AC *p_ac,
+ STREAM *p_stream,
+ int *p_loc)
+--- a/ldaclib_api.c
++++ b/ldaclib_api.c
+@@ -13,6 +13,7 @@
+  * See the License for the specific language governing permissions and
+  * limitations under the License.
+  */
++/* Modified by this project: library functions the port replaces renamed (components/ldac/patches/0002). */
+ 
+ #include "ldaclib.h"
+ #include "ldac.h"
+@@ -398,7 +399,7 @@
+ /***************************************************************************************************
+     Set Frame Header
+ ***************************************************************************************************/
+-DECLSPEC LDAC_RESULT ldaclib_set_frame_header(
++DECLSPEC LDAC_RESULT ldaclib_set_frame_header_lib(
+ HANDLE_LDAC hData,
+ unsigned char *p_stream,
+ int smplrate_id,
+@@ -665,7 +666,7 @@
+ /***************************************************************************************************
+     Encode
+ ***************************************************************************************************/
+-DECLSPEC LDAC_RESULT ldaclib_encode(
++DECLSPEC LDAC_RESULT ldaclib_encode_lib(
+ HANDLE_LDAC hData,
+ char *ap_pcm[],
+ LDAC_SMPL_FMT_T sample_format,
