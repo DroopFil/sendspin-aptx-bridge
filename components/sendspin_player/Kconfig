@@ -1,5 +1,40 @@
 menu "Sendspin player (sendspin_player)"
 
+    config SENDSPIN_PLAYER_LEAD
+        bool "Measure how much audio the device holds ahead of playback"
+        depends on SENDSPIN_PLAYER_SYNC_OVERRIDE
+        default y
+        help
+            The play time of the newest audio chunk received, on the local
+            clock, minus now (sendspin_player_get_lead_ms()): the audio
+            held in the inbound ring and the pipe together. The server
+            keeps about its announced buffer ahead of playback; the lead
+            reaches that value once the receive side has caught up, and
+            falls when intake stays behind real time. The coexistence
+            policy reads it once a second. The protocol task notes each
+            chunk's play time (a link-time wrapper of the library's hand-
+            over to the sync task); about 24 bytes of internal RAM and a
+            spinlock.
+
+    config SENDSPIN_PLAYER_START_LEAD_MS
+        int "Start lead added while the link needs it (ms)"
+        depends on SENDSPIN_PLAYER_LEAD
+        range 0 5000
+        default 2500
+        help
+            Added to the start lead the player announces to the server
+            (client/state required_lead_time_ms) while
+            sendspin_player_set_start_lead_high(true), that is while the
+            coexistence policy has a high-rate link on its proven table.
+            Until the first chunk's play time the policy gives Wi-Fi the
+            larger share and the device fills up; the policy decides once
+            a second and switches back about a second before the play
+            time, so the lead has to cover that second, the margin and the
+            fill. With a shorter lead the switch can come before the fill
+            and the stream begins in the wide start phase at a lower
+            level. The track starts this much later; playback's clock is
+            not affected.
+
     config SENDSPIN_PLAYER_FLAC_STREAM
         bool "Decode FLAC frames with the streaming (windowed) decoder"
         default y
@@ -258,6 +293,58 @@ menu "Sendspin player (sendspin_player)"
             is too high makes playback follow such a change at the slew
             rate, over minutes. Measurements kept out or weighted by the
             gate move the filter by much less than this.
+
+    config SENDSPIN_PLAYER_LATE_RECOVERY
+        bool "Restart the connection when every chunk keeps arriving late"
+        depends on SENDSPIN_PLAYER_SYNC_OVERRIDE
+        default y
+        help
+            After a stall of the TCP stream (radio loss, a sender that
+            paused) the server keeps up to about the announced buffer
+            capacity of audio in its own socket buffer: it counts a chunk
+            as held by the player once it starts writing it and stops
+            counting it at its play time, delivered or not, and its check
+            for late chunks looks only at its application queue. Every
+            chunk behind that socket queue then arrives after its play
+            time; the player skips each one and stays silent while data
+            arrives at the stream rate, until the network has delivered
+            the queue with a surplus, which under repeated loss takes tens
+            of seconds or does not happen.
+
+            With this option the sync task (in its modified copy,
+            sync_override, hunks marked "late recovery") reports each
+            audio chunk to a detector (ss_late.h): every chunk late for
+            SENDSPIN_PLAYER_LATE_RECOVERY_MS while chunks keep arriving,
+            the time conversion without a step, and, when the server's
+            normal lead on this connection is known, most late chunks
+            sent with much less than it. Then the client restarts, which
+            closes the connection and with it the server's queues; the
+            server joins the player to the running stream again. A
+            hold-off that doubles with every restart (one to ten minutes)
+            keeps it from repeating; a stream that recovers by itself
+            first is left alone. While it is active, a chunk that ends
+            before the current time is also skipped undecoded while the
+            output runs dry.
+
+            The detector is compiled in and counts what it would do; the
+            restart itself starts inactive
+            (SENDSPIN_PLAYER_LATE_RECOVERY_START_ON). Console: "sendspin
+            late [on|off|LATE HOLD MAX]" with counters; the status line
+            shows late=on|off/detected/restarts/last ms.
+
+    config SENDSPIN_PLAYER_LATE_RECOVERY_START_ON
+        bool "Late-stream recovery active from the start"
+        depends on SENDSPIN_PLAYER_LATE_RECOVERY
+        default n
+        help
+            Off (the default): compiled in but inactive until "sendspin
+            late on"; the detector still runs and counts what it would do.
+
+    config SENDSPIN_PLAYER_LATE_RECOVERY_MS
+        int "How long every chunk must be late before a restart (ms)"
+        depends on SENDSPIN_PLAYER_LATE_RECOVERY
+        range 1000 60000
+        default 5000
 
     config SENDSPIN_PLAYER_SYNC_TASK_CORE
         int "Core of the library's decode thread (SsSync); -1: either"

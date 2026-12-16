@@ -16,8 +16,16 @@ endif()
 if(CONFIG_SENDSPIN_PLAYER_CLOCK_GATE)
     list(APPEND srcs "ss_clock_gate.cpp")
 endif()
+if(CONFIG_SENDSPIN_PLAYER_LEAD)
+    # Audio lead (ss_lead.h); its offset hook is in sync_override/sync_task.cpp.
+    list(APPEND srcs "ss_lead.cpp")
+endif()
 if(CONFIG_SENDSPIN_PLAYER_TIME_WINDOW)
     list(APPEND srcs "ss_time_window.cpp")
+endif()
+if(CONFIG_SENDSPIN_PLAYER_LATE_RECOVERY)
+    # Late-stream recovery (ss_late.h); its hook is in sync_override/sync_task.cpp.
+    list(APPEND srcs "ss_late.cpp")
 endif()
 
 idf_component_register(
@@ -136,6 +144,17 @@ if(CONFIG_SENDSPIN_PLAYER_TIME_WINDOW)
     set_source_files_properties(ss_time_window.cpp PROPERTIES INCLUDE_DIRECTORIES "${sendspin_dir_tw}/src")
 endif()
 
+if(CONFIG_SENDSPIN_PLAYER_LEAD)
+    # ss_lead.cpp: the play time of each audio chunk the protocol task hands
+    # to the sync task (player_role.cpp -> inbound_ring.cpp), read through
+    # the library's private header inbound_ring.h; and the start lead the
+    # player announces (player_role.cpp, called from client.cpp).
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=_ZN8sendspin15InboundConsumer12hand_messageERNS_14InboundMessageENS_17InboundItemFieldsEm"
+        "-Wl,--wrap=_ZNK8sendspin10PlayerRole4Impl18build_state_fieldsERNS_18ClientStateMessageE")
+    idf_component_get_property(sendspin_dir_ld sendspin__sendspin-cpp COMPONENT_DIR)
+    set_source_files_properties(ss_lead.cpp PROPERTIES INCLUDE_DIRECTORIES "${sendspin_dir_ld}/src")
+endif()
 
 # ss_threads.c: core and priority of the library's decode and protocol
 # threads, applied by name when the library configures them, and the core
