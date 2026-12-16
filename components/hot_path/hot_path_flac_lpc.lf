@@ -1,0 +1,50 @@
+# The FLAC prediction restores in IRAM, written by hand
+# (CONFIG_HOT_PATH_FLAC_IRAM_LPC): the split restore on the MAC16 unit
+# (17- to 24-bit audio), micro-flac's 32-bit restore assembly (16-bit
+# audio and below) and, where the external RAM cache workaround is on, the
+# guard in front of that assembly (flac_stream_libguard.c). One of them
+# runs for every channel of every decoded window. Names are exact input
+# sections of the map; none is named by another fragment.
+
+[sections:hotflac_lpc_0]
+entries:
+    .text.flac_stream_lpc_split_asm
+    .literal.flac_stream_lpc_split_asm
+
+[scheme:hotflac_lpc_0]
+entries:
+    hotflac_lpc_0 -> iram0_text
+
+[mapping:hotflac_lpc_0]
+archive: libflac_stream.a
+entries:
+    flac_stream_lpc_xtensa (hotflac_lpc_0)
+
+[sections:hotflac_lpc_1]
+entries:
+    .text
+    .literal
+
+[scheme:hotflac_lpc_1]
+entries:
+    hotflac_lpc_1 -> iram0_text
+
+[mapping:hotflac_lpc_1]
+archive: libesphome__micro-flac.a
+entries:
+    lpc_32_xtensa (hotflac_lpc_1)
+
+[sections:hotflac_lpc_2]
+entries:
+    .text.__wrap_restore_lpc_32bit_asm
+    .literal.__wrap_restore_lpc_32bit_asm
+
+[scheme:hotflac_lpc_2]
+entries:
+    hotflac_lpc_2 -> iram0_text
+
+[mapping:hotflac_lpc_2]
+archive: libflac_stream.a
+entries:
+    if SPIRAM_CACHE_WORKAROUND = y:
+        flac_stream_libguard (hotflac_lpc_2)

@@ -1,0 +1,26 @@
+# Development (CONFIG_HOT_PATH_BT_CTRL_IRAM): the Bluetooth controller's
+# task-level code on the audio path, which the library leaves in flash:
+# the controller task's loop, the HCI transport towards the host (packet
+# completion reports among them) and the hand-over of a host packet to the
+# link layer's transmit queue. Its interrupt and baseband code is in IRAM
+# or ROM already.
+
+[sections:btctrl_hot]
+entries:
+    .text.btdm_controller_task
+    .text.hci_tx_start
+    .text.hci_tx_done
+    .text.r_hci_send_2_host_hack
+    .text.r_ld_acl_data_tx
+
+[scheme:btctrl_hot]
+entries:
+    btctrl_hot -> iram0_text
+
+[mapping:btctrl_hot]
+archive: libbtdm_app.a
+entries:
+    arch_main (btctrl_hot)
+    hci_tl (btctrl_hot)
+    hci (btctrl_hot)
+    ld_acl (btctrl_hot)

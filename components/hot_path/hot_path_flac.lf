@@ -1,0 +1,53 @@
+# The FLAC decoder's remaining per-window code in IRAM, written by hand
+# (CONFIG_HOT_PATH_FLAC_IRAM, which also applies hot_path_flac_lpc.lf):
+# the window step, the output packing with the stereo decorrelation, the
+# residual partition set-up, the windowed hand-off's refill and the audio
+# pipe's write call. Each runs once or more per decoded window, between the
+# encoder's runs on the same core. Names are exact input sections of the
+# map; none is named by another fragment.
+
+[sections:hotflac_1]
+entries:
+    .text.hot.pack
+    .literal.hot.pack
+    .text.part_next
+    .literal.part_next
+    .text.flac_stream_frame_next
+    .literal.flac_stream_frame_next
+
+[scheme:hotflac_1]
+entries:
+    hotflac_1 -> iram0_text
+
+[mapping:hotflac_1]
+archive: libflac_stream.a
+entries:
+    flac_stream (hotflac_1)
+
+[sections:hotflac_2]
+entries:
+    .text.audio_pipe_write_fmt
+    .literal.audio_pipe_write_fmt
+
+[scheme:hotflac_2]
+entries:
+    hotflac_2 -> iram0_text
+
+[mapping:hotflac_2]
+archive: libaudio_pipe.a
+entries:
+    audio_pipe (hotflac_2)
+
+[sections:hotflac_3]
+entries:
+    .text._ZN6ss_win5Chunk4fillEv
+    .literal._ZN6ss_win5Chunk4fillEv
+
+[scheme:hotflac_3]
+entries:
+    hotflac_3 -> iram0_text
+
+[mapping:hotflac_3]
+archive: libsendspin_player.a
+entries:
+    ss_sync_window (hotflac_3)

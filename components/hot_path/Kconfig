@@ -1,0 +1,114 @@
+menu "Hot path in IRAM"
+
+    config HOT_PATH_IRAM
+        bool "Place the radio path's most used flash code in IRAM"
+        default y
+        help
+            Applies hot_path.lf: the flash-resident functions that the
+            Bluetooth host, the Bluetooth controller, the Wi-Fi driver and
+            lwIP run for every packet, chosen by a sampling profile of a
+            stream (tools/sprof.py, ranked by samples per byte of code on
+            the core that runs the radio tasks). From flash these functions
+            miss the per-core cache on almost every packet, because the
+            radio path's code is many times larger than the cache and the
+            PSRAM traffic of the network buffers shares it; most of the
+            radio tasks' time is then spent waiting for instruction
+            fetches. Costs some KB of code memory; what does not fit the
+            regular IRAM goes into SRAM1 and costs that much internal heap.
+            The code memory goes to this path rather than to the LDAC
+            encoder's helper functions, whose core has more idle time to
+            spare.
+
+            Regenerate the fragment when the code on that path changes
+            (tools/README.md, "Sampling profile").
+
+    config HOT_PATH_AUDIO_IRAM
+        bool "Place the audio path's most used flash code in IRAM"
+        default y
+        help
+            Applies hot_path_audio.lf: the flash-resident functions of the
+            audio path (the transport cipher's kernels, the FLAC decoder's
+            output windowing, the LDAC encoder's kernels and the hand-over
+            to the Bluetooth stack), chosen by a sampling profile of a
+            stream ranked by samples per byte of code on the core that runs
+            the audio tasks. The radio path's entries (HOT_PATH_IRAM) are
+            excluded from the ranking. At high sample rates that core has
+            no time to spare. Costs some KB of code memory; what does not
+            fit the regular IRAM goes into SRAM1 and costs that much
+            internal heap.
+
+            Regenerate the fragment when the code on that path changes
+            (tools/README.md, "Sampling profile").
+
+    config HOT_PATH_BT_CTRL_IRAM
+        bool "Place the Bluetooth controller's task-level audio path in IRAM (development)"
+        default n
+        help
+            Applies hot_path_btctrl.lf: the controller task's loop, its HCI
+            transport towards the host and the hand-over of a host packet
+            to the link layer, which the controller library leaves in
+            flash. For measuring whether instruction fetches from flash
+            delay the controller between two packet exchanges. Costs as
+            much internal heap as that code's size. Off in the product.
+
+    config HOT_PATH_HIRES_IRAM
+        bool "Place the flash code a high-rate stream runs most in IRAM"
+        default y
+        depends on HOT_PATH_IRAM && HOT_PATH_AUDIO_IRAM
+        help
+            Applies hot_path_hires.lf: flash-resident functions that rank
+            highest in a sampling profile of a 96 kHz stream at the top
+            LDAC level and that the two fragments above do not hold (the
+            audio pipe's read and write, the encoder's packet planning,
+            parts of the FLAC decoder, of lwIP's receive path and of the
+            Bluetooth host's send path). At that rate these run several
+            times as often as in the profiles the other fragments come
+            from, and from flash they compete with the PSRAM traffic for
+            the cache. Costs some KB of code memory; what does not fit
+            the regular IRAM goes into SRAM1 and costs that much internal
+            heap.
+
+            Regenerate the fragment when the code on that path changes
+            (tools/README.md, "Sampling profile").
+
+    config HOT_PATH_FLAC_IRAM_LPC
+        bool "Place the FLAC prediction restores in IRAM (development)"
+        default n
+        help
+            Applies hot_path_flac_lpc.lf: the split prediction restore on
+            the MAC16 unit (17- to 24-bit audio), micro-flac's 32-bit
+            restore assembly (16-bit audio) and, where the external RAM
+            cache workaround is on, the guard in front of it. One of them
+            runs for every channel of every decoded window, between the
+            encoder's runs on the same core, so from flash each window can
+            begin with instruction-cache misses. Costs code memory, which
+            on a revision 1 image comes out of the internal heap. Off in
+            the product. The smallest of three steps (HOT_PATH_FLAC_IRAM
+            and HOT_PATH_FLAC_IRAM_FRAME add to it).
+
+    config HOT_PATH_FLAC_IRAM
+        bool "Place the FLAC decoder's remaining per-window code in IRAM (development)"
+        default n
+        select HOT_PATH_FLAC_IRAM_LPC
+        help
+            Applies hot_path_flac.lf on top of HOT_PATH_FLAC_IRAM_LPC: the
+            rest of the code the streaming FLAC decoder runs for every
+            window and that the profile-generated fragments leave in
+            flash: the window step, the output packing with the stereo
+            decorrelation, the residual partition set-up, the windowed
+            hand-off's refill and the audio pipe's write call. Costs more
+            code memory than the restores alone. Off in the product.
+
+    config HOT_PATH_FLAC_IRAM_FRAME
+        bool "Place the FLAC decoder's per-frame code in IRAM too (development)"
+        default n
+        select HOT_PATH_FLAC_IRAM
+        help
+            Applies hot_path_flac_frame.lf on top of HOT_PATH_FLAC_IRAM:
+            the frame start (frame header, every subframe's set-up and the
+            skim over the first channel's residuals), the bit skip it
+            uses and the frame's end. The frame start is the decoder's
+            largest function, so this is the largest of the three steps.
+            Off in the product.
+
+endmenu

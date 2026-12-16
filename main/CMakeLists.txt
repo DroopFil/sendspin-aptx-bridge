@@ -41,6 +41,7 @@ idf_component_register(
         esp_ringbuf
         fastaead
         freertos
+        hot_path
         log
         spi_flash
         web_ui

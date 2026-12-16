@@ -1,0 +1,42 @@
+# The FLAC decoder's per-frame code in IRAM, written by hand
+# (CONFIG_HOT_PATH_FLAC_IRAM_FRAME, which also applies hot_path_flac.lf and
+# hot_path_flac_lpc.lf): the frame start, which reads the frame header and
+# every subframe's set-up and skims the first channel's residuals, the bit
+# skip it uses, and the frame's end. The frame start is the decoder's
+# largest function and runs once per frame over the whole frame's first
+# channel. Names are exact input sections of the map; none is named by
+# another fragment.
+
+[sections:hotflac_frame_0]
+entries:
+    .text.hot.frame_begin
+    .literal.hot.frame_begin
+    .text.br_skip
+    .literal.br_skip
+    .text.frame_end
+    .literal.frame_end
+    .text.flac_stream_frame_begin
+    .literal.flac_stream_frame_begin
+
+[scheme:hotflac_frame_0]
+entries:
+    hotflac_frame_0 -> iram0_text
+
+[mapping:hotflac_frame_0]
+archive: libflac_stream.a
+entries:
+    flac_stream (hotflac_frame_0)
+
+[sections:hotflac_frame_1]
+entries:
+    .text.ss_flacdec_frame_begin
+    .literal.ss_flacdec_frame_begin
+
+[scheme:hotflac_frame_1]
+entries:
+    hotflac_frame_1 -> iram0_text
+
+[mapping:hotflac_frame_1]
+archive: libsendspin_player.a
+entries:
+    ss_flacdec (hotflac_frame_1)
