@@ -29,6 +29,28 @@ CONFIG_ESPTOOLPY_MONITOR_BAUD=115200
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+# Application rollback: an image handed to the bootloader on probation
+# (otadata state NEW) must confirm itself before its next restart, or the
+# bootloader marks it aborted and starts the recovery image. ESP-IDF's
+# default confirms every image just before app_main, which says nothing
+# about whether the application works. The confirmation is the
+# application's own; an image without that code is only ever selected in
+# state VALID.
+CONFIG_BOOTLOADER_APP_ROLLBACK=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y
+
+# --- IRAM ------------------------------------------------------------------
+# IRAM may extend past its regular 128 KB into SRAM1. Code that runs every
+# packet period can then live in internal RAM instead of being refilled
+# into the flash cache, which the rest of the firmware evicts between
+# packets. Only the part placed beyond the regular region costs internal
+# heap (its data-bus alias is taken from the heap at start); an image whose
+# IRAM fits the regular region loses nothing. An application built this
+# way needs a bootloader whose own data stays clear of that area: the
+# project's bootloader (built from the pinned ESP-IDF) does, bootloaders of
+# ESP-IDF releases before the option do not, and such a device cannot start
+# the application. See docs/DECISIONS.md (Memory).
+CONFIG_ESP_SYSTEM_ESP32_SRAM1_REGION_AS_IRAM=y
 
 # --- Compiler ---------------------------------------------------------------
 # Performance (-O2) for the whole image; the encoder component sets its own

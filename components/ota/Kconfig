@@ -1,0 +1,33 @@
+menu "Over-the-air update"
+
+config BRIDGE_OTA
+    bool "Update support in the application"
+    default y
+    help
+        The application's side of the update path: the project descriptor
+        that marks the image as able to confirm a fresh install, the
+        confirmation by health signals, the guard for deliberate restarts
+        on probation, the restart-loop guard, the update port, the access
+        key that guards the port, the status page and the recovery page,
+        and the console commands "ota status|recovery|key". Part of every
+        application image. An image built with it must confirm itself
+        after an install, or the bootloader rolls it back to the recovery
+        image at its next restart, so it belongs on a module with the
+        update layout (partitions.csv) and a recovery image of the same
+        chip-revision settings. The recovery image, and development
+        applications that do not run the confirmation, build without it.
+
+config BRIDGE_OTA_TRIGGER_PORT
+    int "TCP port of the update trigger"
+    depends on BRIDGE_OTA
+    range 1 65535
+    default 3232
+    help
+        The application listens on this port (the setting ota_port overrides
+        it; 0 there means this value) for one request only: POST
+        /api/recovery with the access key in the header X-OTA-Key, after
+        which it restarts into recovery for the update, and POST
+        /api/recovery-image with a new recovery image. Without a stored
+        access key the port stays closed.
+
+endmenu

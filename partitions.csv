@@ -1,6 +1,24 @@
-# 4 MB flash: one factory app, no OTA. The space after the app is left free
-# for later use (for example a core dump partition).
+# 4 MB flash, the update layout ("layout B"): two OTA slots of different
+# sizes, updated with the stock update calls in both directions.
+#   app       ota_0, the bridge. Same offset and size as the factory
+#             partition of the single-application layout, so an
+#             application image is valid in both.
+#   rcv       ota_1, the recovery image (labelled "rcv": "recovery" is also
+#             the name of a bootloader subtype, and ESP-IDF's table tools
+#             warn about that label on every build). The bootloader starts
+#             it when otadata selects it, when the application did not
+#             confirm itself (rollback), or when the application slot holds
+#             no valid image.
+#   otadata   which slot starts; written by esp_ota_set_boot_partition()
+#             and the confirmation calls, and by tools/flash.sh only with
+#             --init-otadata (both entries: recovery's behind the
+#             application's, so a rollback always has a target).
+# No factory partition: with one, blank otadata would start it instead of
+# the application. nvs keeps its offset and size in every layout. Images
+# are placed by tools/flash.sh, not by "idf.py flash".
 # Name,    Type, SubType, Offset,   Size
 nvs,       data, nvs,     0x9000,   0x6000
 phy_init,  data, phy,     0xf000,   0x1000
-factory,   app,  factory, 0x10000,  0x300000
+app,       app,  ota_0,   0x10000,  0x300000
+rcv,       app,  ota_1,   0x310000, 0xE0000
+otadata,   data, ota,     0x3F0000, 0x2000
