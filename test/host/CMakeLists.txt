@@ -226,6 +226,14 @@ target_include_directories(coex_policy_host PUBLIC
     "${FIRMWARE_COMPONENTS_DIR}/coex_policy")
 target_compile_options(coex_policy_host PRIVATE -Wall -Wextra -Werror)
 
+# components/sendspin_player: the time-sync counters' pure part (log line
+# recogniser and burst tracker); the log tap and the player are target-only.
+add_library(sendspin_sync_host STATIC
+    "${FIRMWARE_COMPONENTS_DIR}/sendspin_player/ss_sync_track.c")
+target_include_directories(sendspin_sync_host PUBLIC
+    "${FIRMWARE_COMPONENTS_DIR}/sendspin_player")
+target_compile_options(sendspin_sync_host PRIVATE -Wall -Wextra -Werror)
+
 # components/bt_source: the pure link policy (bt_conn_policy.c): role,
 # paging, slots of a media packet, the speaker's record. The rest of
 # bt_source is target-only.
@@ -246,6 +254,7 @@ add_subdirectory(tools)
 add_subdirectory(ldac)
 add_subdirectory(ota)
 add_subdirectory(coex_policy)
+add_subdirectory(sendspin_player)
 add_subdirectory(bt_source)
 add_subdirectory(board_modem)
 add_subdirectory(flac_stream)
