@@ -149,6 +149,116 @@ menu "Sendspin player (sendspin_player)"
             checksums lwIP computes for its own transmissions, are
             unchanged.
 
+    config SENDSPIN_PLAYER_CLOCK_GATE
+        bool "Gate late clock measurements and slew the playback clock"
+        default y
+        help
+            The library feeds the best measurement of each time-sync burst
+            to its clock filter whatever its round trip. While audio fills
+            the downlink, the time replies queue behind it, and the offset
+            such a measurement gives is off by a large part of its round
+            trip, on one side; the filter moves, playback sees a step of
+            many milliseconds and resynchronises hard.
+
+            With this option a link-time wrapper of the filter's update()
+            (ss_clock_gate.cpp) passes a burst's measurement when its half
+            round trip is within a multiple of the lowest of the recent
+            bursts (each aged by a relaxation rate, so a path that really
+            became slower is followed), passes it with a larger error when
+            it is above that floor, and keeps it out beyond the multiple.
+            A wrapper of SendspinClient::get_client_time() lets the offset
+            playback sees follow the filter at a bounded rate; changes
+            beyond a pass-through bound (a server clock that was set) are
+            taken at once. The library's hard-resync threshold (5 ms) is
+            in its sync task and stays as it is.
+
+            Host tests run the library's filter behind the gate on
+            recorded round trips. The option is also the base of the time
+            window (SENDSPIN_PLAYER_TIME_WINDOW), so it is compiled in;
+            gate and slew themselves start inactive
+            (SENDSPIN_PLAYER_CLOCK_GATE_START_ON). The console command
+            "sendspin clock" shows and changes the settings until the next
+            reboot, with counters; "sendspin clock on|off" switches gate
+            and slew together.
+
+    config SENDSPIN_PLAYER_CLOCK_GATE_START_ON
+        bool "Gate and slew active from the start"
+        depends on SENDSPIN_PLAYER_CLOCK_GATE
+        default n
+        help
+            Off (the default): the gate is compiled in but inactive until
+            "sendspin clock on"; measurements go into the library's filter
+            as they are and playback sees the filter's offset, as without
+            the option.
+
+    config SENDSPIN_PLAYER_TIME_WINDOW
+        bool "Time-sync exchange inside the Wi-Fi window of the own table"
+        depends on SENDSPIN_PLAYER_CLOCK_GATE
+        default y
+        help
+            While the coexistence policy's tick-tock runs (the proven own
+            table of a high-rate link), Wi-Fi has the radio for a short
+            window once a period. A time message or its reply that misses
+            the window waits for the next one, so the round trip grows by
+            up to a period on one leg, and the library's filter, fed such
+            measurements, wanders until playback resynchronises hard.
+
+            With this option the burst of time messages opens only at the
+            opening of a window, and a burst's best measurement whose
+            round trip is longer than the window does not go into the
+            filter, which keeps its offset and drift meanwhile
+            (ss_time_window.h). Without tick-tock nothing changes.
+            "sendspin tw" shows the round trips by where in the window each
+            message was sent; "sendspin tw on|off|log on|off" switches
+            until the next reboot.
+
+    config SENDSPIN_PLAYER_TIME_WINDOW_START_ON
+        bool "Time-sync exchange inside the window from the start"
+        depends on SENDSPIN_PLAYER_TIME_WINDOW
+        default y
+
+    config SENDSPIN_PLAYER_CLOCK_GATE_HIST
+        int "Bursts the floor is taken over"
+        depends on SENDSPIN_PLAYER_CLOCK_GATE
+        range 1 8
+        default 8
+
+    config SENDSPIN_PLAYER_CLOCK_GATE_RATIO_PCT
+        int "Measurements above this share of the floor are kept out (%)"
+        depends on SENDSPIN_PLAYER_CLOCK_GATE
+        range 100 10000
+        default 300
+
+    config SENDSPIN_PLAYER_CLOCK_GATE_ABS_US
+        int "Measurements with an error below this always pass (us)"
+        depends on SENDSPIN_PLAYER_CLOCK_GATE
+        range 0 100000
+        default 3000
+
+    config SENDSPIN_PLAYER_CLOCK_GATE_RELAX_US_PER_S
+        int "A remembered burst's error grows by this per second of age (us/s)"
+        depends on SENDSPIN_PLAYER_CLOCK_GATE
+        range 0 10000
+        default 200
+
+    config SENDSPIN_PLAYER_CLOCK_SLEW_US_PER_S
+        int "Rate at which the playback clock follows the filter (us/s; 0: at once)"
+        depends on SENDSPIN_PLAYER_CLOCK_GATE
+        range 0 10000
+        default 400
+
+    config SENDSPIN_PLAYER_CLOCK_SLEW_PASS_US
+        int "Offset changes beyond this are taken at once (us)"
+        depends on SENDSPIN_PLAYER_CLOCK_GATE
+        range 0 1000000
+        default 20000
+        help
+            The filter itself moves towards a server clock that was set in
+            several steps; below this bound each is slewed, so a bound that
+            is too high makes playback follow such a change at the slew
+            rate, over minutes. Measurements kept out or weighted by the
+            gate move the filter by much less than this.
+
     config SENDSPIN_PLAYER_SYNC_TASK_CORE
         int "Core of the library's decode thread (SsSync); -1: either"
         range -1 1

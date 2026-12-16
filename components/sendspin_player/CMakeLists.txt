@@ -13,6 +13,12 @@ endif()
 if(CONFIG_SENDSPIN_PLAYER_TCP_PACING)
     list(APPEND srcs "ss_tcp_pace.c")
 endif()
+if(CONFIG_SENDSPIN_PLAYER_CLOCK_GATE)
+    list(APPEND srcs "ss_clock_gate.cpp")
+endif()
+if(CONFIG_SENDSPIN_PLAYER_TIME_WINDOW)
+    list(APPEND srcs "ss_time_window.cpp")
+endif()
 
 idf_component_register(
     SRCS
@@ -100,6 +106,34 @@ if(CONFIG_SENDSPIN_PLAYER_TCP_PACING)
         # tcp_input -> ip_chksum_pseudo crosses object files inside lwIP.
         target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ip_chksum_pseudo")
     endif()
+endif()
+
+if(CONFIG_SENDSPIN_PLAYER_CLOCK_GATE)
+    # ss_clock_gate.cpp: gate between the library's clock measurements and
+    # its filter (called from time_burst.cpp), and slew of the conversion
+    # playback uses (called from sync_task.cpp). It reads the filter through
+    # the library's private header time_filter.h.
+    foreach(f _ZN8sendspin18SendspinTimeFilter6updateExxx
+            _ZNK8sendspin14SendspinClient15get_client_timeEx)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
+    endforeach()
+    idf_component_get_property(sendspin_dir_cg sendspin__sendspin-cpp COMPONENT_DIR)
+    set_source_files_properties(ss_clock_gate.cpp PROPERTIES INCLUDE_DIRECTORIES "${sendspin_dir_cg}/src")
+endif()
+
+if(CONFIG_SENDSPIN_PLAYER_TIME_WINDOW)
+    # ss_time_window.cpp: the time-sync burst opens at a Wi-Fi window's
+    # opening while the coexistence policy's tick-tock runs (ss_time_window.h).
+    # It reads the burst through the library's private header time_burst.h.
+    foreach(f _ZN8sendspin17SendspinTimeBurst4loopEPNS_18SendspinConnectionExb
+            _ZNK8sendspin17SendspinTimeBurst12ms_until_dueEx
+            _ZN8sendspin18SendspinConnection17send_time_messageEv
+            _ZN8sendspin17SendspinTimeBurst16on_time_responseEPNS_18SendspinConnectionERKNS_12TimeResponseE
+            _ZN8sendspin21compute_time_exchangeERKNS_17ServerTimeMessageExxPxS3_)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
+    endforeach()
+    idf_component_get_property(sendspin_dir_tw sendspin__sendspin-cpp COMPONENT_DIR)
+    set_source_files_properties(ss_time_window.cpp PROPERTIES INCLUDE_DIRECTORIES "${sendspin_dir_tw}/src")
 endif()
 
 
