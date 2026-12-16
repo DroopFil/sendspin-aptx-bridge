@@ -14,6 +14,26 @@ foreach(t classify_lines classify_other counters schedule exact_burst
     add_test(NAME sendspin_player.${t} COMMAND test_ss_sync_track ${t})
 endforeach()
 
+# The thread layout rule (ss_threads.h, header only); the wrappers that
+# apply it are target-only.
+add_executable(test_ss_threads test_ss_threads.c)
+target_include_directories(test_ss_threads PRIVATE "${FIRMWARE_COMPONENTS_DIR}/sendspin_player")
+target_compile_options(test_ss_threads PRIVATE -Wall -Wextra -Werror)
+foreach(t defaults_keep by_name httpd_apply other_threads ranges)
+    add_test(NAME sendspin_player.threads_${t} COMMAND test_ss_threads ${t})
+endforeach()
+
+# The placement rule of the FLAC decoder's working memory (ss_decmem.h,
+# header only); the allocator hooks that apply it are target-only.
+add_executable(test_ss_decmem test_ss_decmem.c)
+target_include_directories(test_ss_decmem PRIVATE "${FIRMWARE_COMPONENTS_DIR}/sendspin_player")
+target_compile_options(test_ss_decmem PRIVATE -Wall -Wextra -Werror)
+foreach(t block_2048_fits large_blocks_external reserve fragmented block_first stream_decoder_no_block off
+          encoder_reserve encoder_block release_stream_end release_header_only
+          release_side_and_regrow release_client_restart)
+    add_test(NAME sendspin_player.decmem_${t} COMMAND test_ss_decmem ${t})
+endforeach()
+
 # Word-wise WebSocket unmasking (ss_ws_unmask.h, header only); the receive
 # wrapper that uses it is target-only.
 add_executable(test_ss_ws_unmask test_ss_ws_unmask.c)
