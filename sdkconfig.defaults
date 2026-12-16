@@ -60,6 +60,13 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=5
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y
 CONFIG_ESP_INT_WDT=y
+# A panic restarts the device. With the debugger awareness on, a panic
+# instead stops at a breakpoint whenever the CPU's on-chip debug enable bit
+# reads as set; only a JTAG debugger sets it, but the JTAG pins of these
+# boards are not tied and partly wired to other parts, and a device that
+# halts there stays dead until it is power cycled. Development with JTAG
+# turns it on locally.
+# CONFIG_ESP_DEBUG_OCDAWARE is not set
 
 # --- Bluetooth: Bluedroid, Classic only --------------------------------------
 CONFIG_BT_ENABLED=y

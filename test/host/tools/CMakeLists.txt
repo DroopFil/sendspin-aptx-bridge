@@ -7,10 +7,25 @@
 #   tools.fragment_check    tools/fragment_check.py: linker fragment entries
 #                           against a canned link map (moved function,
 #                           renamed object, inlined section, conditions)
+#   tools.overlay_check     tools/overlay_check.py: overlay lines that do not
+#                           hold in a resolved sdkconfig (overridden values,
+#                           unmet dependencies), symbols of other projects
+#                           skipped
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-foreach(t static_ram wrap_check fragment_check)
+foreach(t static_ram wrap_check fragment_check overlay_check)
     add_test(NAME tools.${t}
              COMMAND Python3::Interpreter -B -m unittest -v test_${t}
              WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endforeach()
+
+# tools.ocd_*: the build stops on a configuration whose panic handler halts
+# (tools/cmake/board_ocd.cmake), unless a debugger build allows it.
+set(_ocd "${CMAKE_CURRENT_SOURCE_DIR}/../../../tools/cmake/board_ocd.cmake")
+add_test(NAME tools.ocd_off COMMAND ${CMAKE_COMMAND} "-DBOARD_OCD=${_ocd}" -DVALUE= -DALLOW=0
+         -P "${CMAKE_CURRENT_SOURCE_DIR}/ocd_check.cmake")
+add_test(NAME tools.ocd_on_fails COMMAND ${CMAKE_COMMAND} "-DBOARD_OCD=${_ocd}" -DVALUE=y -DALLOW=0
+         -P "${CMAKE_CURRENT_SOURCE_DIR}/ocd_check.cmake")
+set_tests_properties(tools.ocd_on_fails PROPERTIES WILL_FAIL TRUE)
+add_test(NAME tools.ocd_on_allowed COMMAND ${CMAKE_COMMAND} "-DBOARD_OCD=${_ocd}" -DVALUE=y -DALLOW=1
+         -P "${CMAKE_CURRENT_SOURCE_DIR}/ocd_check.cmake")
