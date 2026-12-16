@@ -13,3 +13,7 @@ idf_component_register(
         freertos
         heap
         esp_timer)
+
+if(CONFIG_AUDIO_PIPE_LOW_WATER)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE AUDIO_PIPE_LOW_WATER=1)
+endif()

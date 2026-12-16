@@ -19,16 +19,41 @@
 #include <string.h>
 
 #include "audio_pipe.h"
+#include "audio_pipe_conv.h"
 #include "audio_pipe_port.h"
 
 /* Gain ramp state is Q15 gain with 15 more fractional bits. */
 #define GAIN_FRAC_BITS 15
 
+/*
+ * The frame counters w and r index the ring modulo its depth. 2^32 is not a
+ * multiple of most depths, so a counter that wrapped at 2^32 would move the
+ * writer's index against the reader's and corrupt up to a ring of audio.
+ * The writer therefore brings both counters back by a multiple of the depth
+ * whenever the reader has passed it, which keeps them below this limit plus
+ * two rings. A host test build lowers the limit to exercise the step.
+ */
+#ifndef AUDIO_PIPE_POS_LIMIT
+#define AUDIO_PIPE_POS_LIMIT 0x80000000u
+#endif
+
+/*
+ * CONFIG_AUDIO_PIPE_LOW_WATER, passed as a definition by CMakeLists.txt
+ * (the host tests build this file without sdkconfig.h). Costs one
+ * comparison per read, under the lock the read takes anyway.
+ */
+#ifndef AUDIO_PIPE_LOW_WATER
+#define AUDIO_PIPE_LOW_WATER 0
+#endif
+
 struct audio_pipe {
     ap_port_t *port;
     uint8_t *ring;
-    uint32_t cap;
+    uint32_t cap;          /* usable depth in frames */
+    uint32_t alloc;        /* frames the ring holds */
     uint32_t rate;
+    uint32_t ramp_frames;  /* gain ramp length at this rate */
+    uint32_t rebase;       /* multiple of cap the writer takes off both counters */
     uint8_t bits;          /* 16: int16_t samples; 24: int32_t samples holding 24-bit values */
     uint8_t frame_bytes;   /* 4 or 8 */
 
@@ -41,6 +66,9 @@ struct audio_pipe {
     bool mute;
     uint32_t flushes;      /* incremented by every flush */
     audio_pipe_stats_t st;
+#if AUDIO_PIPE_LOW_WATER
+    uint32_t low_water;    /* lowest fill after a read while flowing; UINT32_MAX none */
+#endif
 
     /* reader only */
     uint32_t ramp_target;  /* Q15 */
@@ -48,6 +76,12 @@ struct audio_pipe {
     int32_t step_fx;
     uint32_t ramp_left;
 };
+
+static uint32_t rebase_of(uint32_t cap)
+{
+    uint32_t k = AUDIO_PIPE_POS_LIMIT / cap;
+    return cap * (k != 0 ? k : 1u);
+}
 
 audio_pipe_t *audio_pipe_create(uint32_t capacity_frames)
 {
@@ -73,10 +107,16 @@ audio_pipe_t *audio_pipe_create_fmt(uint32_t capacity_frames, uint32_t rate, uns
         return NULL;
     }
     p->cap = capacity_frames;
+    p->alloc = capacity_frames;
+    p->ramp_frames = audio_pipe_ramp_frames(rate);
+    p->rebase = rebase_of(capacity_frames);
     p->gain = AUDIO_PIPE_GAIN_UNITY;
     p->ramp_target = AUDIO_PIPE_GAIN_UNITY;
     p->gain_fx = (int32_t)(AUDIO_PIPE_GAIN_UNITY << GAIN_FRAC_BITS);
     p->st.capacity = capacity_frames;
+#if AUDIO_PIPE_LOW_WATER
+    p->low_water = UINT32_MAX;
+#endif
     return p;
 }
 
@@ -92,8 +132,10 @@ void audio_pipe_destroy(audio_pipe_t *p)
     free(p);
 }
 
-/* Copy n frames in the pipe's format into the ring at frame counter pos, wrapping. */
-static void ring_put_native(audio_pipe_t *p, uint32_t pos, const uint8_t *src, uint32_t n)
+/* Copy n frames in the pipe's format into the ring at frame counter pos,
+ * wrapping. Part of ring_put() (which has the IRAM placement): it has no
+ * section of its own. */
+static inline __attribute__((always_inline)) void ring_put_native(audio_pipe_t *p, uint32_t pos, const uint8_t *src, uint32_t n)
 {
     uint32_t at = pos % p->cap;
     uint32_t first = p->cap - at < n ? p->cap - at : n;
@@ -125,66 +167,46 @@ static size_t src_frame_bytes(audio_pipe_src_t src)
     return 0;
 }
 
-static int32_t s24_packed(const uint8_t *b)
+/* Into a 16-bit ring (a 16-bit pipe, not the streaming configuration):
+ * kept out of ring_put() so that its IRAM holds only the 24-bit forms. */
+static __attribute__((noinline)) void ring_convert16(int16_t *o, audio_pipe_src_t src, const uint8_t *in,
+                                                     size_t samples)
 {
-    return (int32_t)((uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)(int8_t)b[2] << 16));
-}
-
-/* 24 -> 16 bits: nearest value, saturated at the top (same rule as the codec's reduction). */
-static int16_t s24_to_s16(int32_t v)
-{
-    v = (v + 128) >> 8;
-    return (int16_t)(v > INT16_MAX ? INT16_MAX : v);
-}
-
-/* Frames converted per step into a stack buffer before they go into the ring. */
-#define CONVERT_FRAMES 32u
-
-/* Convert n frames (n <= CONVERT_FRAMES) of src into the pipe's format. */
-static void convert(const audio_pipe_t *p, audio_pipe_src_t src, const uint8_t *in, uint32_t n, void *out)
-{
-    const uint32_t samples = n * AUDIO_PIPE_CHANNELS;
-    if (p->bits == 24) {
-        int32_t *o = (int32_t *)out;
-        for (uint32_t i = 0; i < samples; i++) {
-            if (src == AUDIO_PIPE_SRC_S16) {
-                int16_t v;
-                memcpy(&v, in + 2u * i, 2);
-                o[i] = (int32_t)v * 256;
-            } else {
-                o[i] = s24_packed(in + 3u * i);
-            }
-        }
+    if (src == AUDIO_PIPE_SRC_S24_32) {
+        ap_conv_s32_s16(o, in, samples);
     } else {
-        int16_t *o = (int16_t *)out;
-        for (uint32_t i = 0; i < samples; i++) {
-            int32_t v;
-            if (src == AUDIO_PIPE_SRC_S24_32) {
-                memcpy(&v, in + 4u * i, 4);
-            } else {
-                v = s24_packed(in + 3u * i);
-            }
-            o[i] = s24_to_s16(v);
-        }
+        ap_conv_s24p_s16(o, in, samples);
     }
 }
 
-/* Copy n frames from src (any source format) into the ring at frame counter pos. */
-static void ring_put(audio_pipe_t *p, uint32_t pos, audio_pipe_src_t src, const uint8_t *in, uint32_t n)
+/* Copy n frames from src (any source format) into the ring at frame counter
+ * pos, wrapping. A format other than the ring's is converted straight into
+ * the ring (audio_pipe_conv.h). Not inlined: the IRAM fragments
+ * (components/hot_path) name its section. */
+static __attribute__((noinline)) void ring_put(audio_pipe_t *p, uint32_t pos, audio_pipe_src_t src, const uint8_t *in,
+                                               uint32_t n)
 {
     if ((src == AUDIO_PIPE_SRC_S16 && p->bits == 16) || (src == AUDIO_PIPE_SRC_S24_32 && p->bits == 24)) {
         ring_put_native(p, pos, in, n);
         return;
     }
-    int32_t buf[CONVERT_FRAMES * AUDIO_PIPE_CHANNELS];
     const size_t in_fb = src_frame_bytes(src);
+    uint32_t at = pos % p->cap;
     while (n > 0) {
-        uint32_t k = n < CONVERT_FRAMES ? n : CONVERT_FRAMES;
-        convert(p, src, in, k, buf);
-        ring_put_native(p, pos, (const uint8_t *)buf, k);
-        pos += k;
+        /* up to the ring's end, then from its start */
+        const uint32_t k = p->cap - at < n ? p->cap - at : n;
+        const size_t samples = (size_t)k * AUDIO_PIPE_CHANNELS;
+        uint8_t *o = p->ring + (size_t)at * p->frame_bytes;
+        if (p->bits != 24) {
+            ring_convert16((int16_t *)(void *)o, src, in, samples);
+        } else if (src == AUDIO_PIPE_SRC_S16) {
+            ap_conv_s16_s32((int32_t *)(void *)o, in, samples);
+        } else {
+            ap_conv_s24p_s32((int32_t *)(void *)o, in, samples);
+        }
         in += (size_t)k * in_fb;
         n -= k;
+        at = 0;
     }
 }
 
@@ -230,6 +252,11 @@ size_t audio_pipe_write_fmt(audio_pipe_t *p, const void *pcm, audio_pipe_src_t s
 
         ap_port_lock(p->port);
         p->w = w + n;
+        if (p->r >= p->rebase) {
+            /* Only the writer moves w by more than a write, so its next index is right. */
+            p->r -= p->rebase;
+            p->w -= p->rebase;
+        }
         uint32_t fill = p->w - p->r;
         if (fill > p->st.peak_fill) {
             p->st.peak_fill = fill;
@@ -268,8 +295,8 @@ static void apply_gain(audio_pipe_t *p, void *buf, size_t frames, uint32_t targe
     if (target != p->ramp_target) {
         int32_t to = (int32_t)(target << GAIN_FRAC_BITS);
         p->ramp_target = target;
-        p->ramp_left = AUDIO_PIPE_RAMP_FRAMES;
-        p->step_fx = (to - p->gain_fx) / (int32_t)AUDIO_PIPE_RAMP_FRAMES;
+        p->ramp_left = p->ramp_frames;
+        p->step_fx = (to - p->gain_fx) / (int32_t)p->ramp_frames;
     }
 
     size_t i = 0;
@@ -345,6 +372,11 @@ size_t audio_pipe_read(audio_pipe_t *p, void *pcm, size_t frames)
     } else {
         p->in_gap = false;
     }
+#if AUDIO_PIPE_LOW_WATER
+    if (p->flowing && p->w - p->r < p->low_water) {
+        p->low_water = p->w - p->r;
+    }
+#endif
     uint32_t target = p->mute ? 0 : p->gain;
     ap_port_unlock(p->port);
 
@@ -416,9 +448,60 @@ void audio_pipe_get_stats(audio_pipe_t *p, audio_pipe_stats_t *st, bool reset_pe
     ap_port_unlock(p->port);
 }
 
+bool audio_pipe_take_low_water(audio_pipe_t *p, uint32_t *frames)
+{
+#if AUDIO_PIPE_LOW_WATER
+    ap_port_lock(p->port);
+    uint32_t lw = p->low_water;
+    p->low_water = UINT32_MAX;
+    ap_port_unlock(p->port);
+    if (lw == UINT32_MAX) {
+        return false;
+    }
+    *frames = lw;
+    return true;
+#else
+    (void)p;
+    (void)frames;
+    return false;
+#endif
+}
+
 uint32_t audio_pipe_rate(const audio_pipe_t *p)
 {
     return p->rate;
+}
+
+bool audio_pipe_retune(audio_pipe_t *p, uint32_t rate, uint32_t capacity_frames)
+{
+    if (rate == 0 || capacity_frames == 0 || capacity_frames > p->alloc) {
+        return false;
+    }
+    ap_port_lock(p->port);
+    bool ok = p->w == p->r;
+    if (ok) {
+        /* Empty: no frame is held, so the counters start again for the new depth. */
+        p->w = 0;
+        p->r = 0;
+        p->cap = capacity_frames;
+        p->rebase = rebase_of(capacity_frames);
+        p->rate = rate;
+        p->ramp_frames = audio_pipe_ramp_frames(rate);
+        p->st.capacity = capacity_frames;
+        if (p->st.peak_fill > capacity_frames) {
+            p->st.peak_fill = 0;
+        }
+    }
+    ap_port_unlock(p->port);
+    if (ok) {
+        ap_port_signal(p->port);   /* a writer waiting for room sees the new depth */
+    }
+    return ok;
+}
+
+uint32_t audio_pipe_alloc_frames(const audio_pipe_t *p)
+{
+    return p->alloc;
 }
 
 unsigned audio_pipe_bits(const audio_pipe_t *p)

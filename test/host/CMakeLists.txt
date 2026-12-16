@@ -104,6 +104,20 @@ target_include_directories(audio_pipe_host
     PRIVATE "${FIRMWARE_COMPONENTS_DIR}/audio_pipe/port")
 target_link_libraries(audio_pipe_host PUBLIC Threads::Threads)
 target_compile_options(audio_pipe_host PRIVATE -Wall -Wextra -Werror)
+# With the low-water mark (CONFIG_AUDIO_PIPE_LOW_WATER); the rebase variant
+# below is built without it, so both forms are tested.
+target_compile_definitions(audio_pipe_host PUBLIC AUDIO_PIPE_LOW_WATER=1)
+# The same pipe with its frame counters brought back after a few thousand
+# frames instead of 2^31, so the wrap and stress tests cross that step often.
+add_library(audio_pipe_host_rebase STATIC
+    "${FIRMWARE_COMPONENTS_DIR}/audio_pipe/audio_pipe.c"
+    "${FIRMWARE_COMPONENTS_DIR}/audio_pipe/port/audio_pipe_port_posix.c")
+target_include_directories(audio_pipe_host_rebase
+    PUBLIC "${FIRMWARE_COMPONENTS_DIR}/audio_pipe/include"
+    PRIVATE "${FIRMWARE_COMPONENTS_DIR}/audio_pipe/port")
+target_link_libraries(audio_pipe_host_rebase PUBLIC Threads::Threads)
+target_compile_options(audio_pipe_host_rebase PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(audio_pipe_host_rebase PRIVATE AUDIO_PIPE_POS_LIMIT=3000u)
 
 # components/config: value parsing and the settings store. The NVS/FreeRTOS
 # port (cfg_port_esp.c), the console and Wi-Fi are target-only; the tests

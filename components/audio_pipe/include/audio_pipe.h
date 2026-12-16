@@ -32,7 +32,8 @@
  * Silence inserted by the reader is counted in underrun_frames only.
  *
  * Gain: Q15, 0 .. AUDIO_PIPE_GAIN_UNITY (no boost). Changes of gain or mute
- * ramp linearly over AUDIO_PIPE_RAMP_FRAMES so they do not click. At unity
+ * ramp linearly over audio_pipe_ramp_frames() of the pipe's rate (about
+ * 5.3 to 5.8 ms at every rate) so they do not click. At unity
  * and not ramping the samples pass bit-exact (an encoder fed through the
  * pipe at unity gives the same bitstream as fed directly). Below unity each
  * sample is multiplied and rounded to nearest at the pipe's own width (24-bit
@@ -59,8 +60,10 @@ extern "C" {
 #define AUDIO_PIPE_FRAME_BYTES   (AUDIO_PIPE_CHANNELS * sizeof(int16_t))
 #define AUDIO_PIPE_FRAME_BYTES_MAX (AUDIO_PIPE_CHANNELS * sizeof(int32_t))
 #define AUDIO_PIPE_GAIN_UNITY    32768u
-/* About 5.8 ms at 44.1 kHz, 5.3 ms at 48 kHz. */
+/* Gain ramp at 44.1 and 48 kHz: about 5.8 ms at 44.1 kHz, 5.3 ms at 48 kHz. */
 #define AUDIO_PIPE_RAMP_FRAMES   256u
+/* Gain ramp above 48 kHz (88.2, 96 kHz): the same duration. */
+#define AUDIO_PIPE_RAMP_FRAMES_HI 512u
 #define AUDIO_PIPE_WAIT_FOREVER  UINT32_MAX
 
 #define AUDIO_PIPE_FRAMES_FROM_MS_AT(ms, rate) ((uint32_t)(((uint64_t)(ms) * (rate) + 999u) / 1000u))
@@ -102,6 +105,26 @@ audio_pipe_t *audio_pipe_create_fmt(uint32_t capacity_frames, uint32_t rate, uns
 audio_pipe_t *audio_pipe_create(uint32_t capacity_frames);
 
 uint32_t audio_pipe_rate(const audio_pipe_t *p);
+
+/* Gain ramp length in frames at a rate: AUDIO_PIPE_RAMP_FRAMES up to 48 kHz, _HI above. */
+static inline uint32_t audio_pipe_ramp_frames(uint32_t rate)
+{
+    return rate > 48000u ? AUDIO_PIPE_RAMP_FRAMES_HI : AUDIO_PIPE_RAMP_FRAMES;
+}
+
+/*
+ * Retune an empty pipe to another rate and usable depth, within the ring it
+ * was created with (capacity_frames at most the creation capacity): a rate
+ * change of the stream needs no second ring. The sample width stays. false,
+ * nothing changed, if the pipe is not empty or the depth is 0 or above the
+ * allocation. The caller makes sure neither the writer nor the reader is
+ * inside a call while it retunes (the reader reads the rate and the ramp
+ * length unlocked). Statistics are kept; their capacity follows.
+ */
+bool audio_pipe_retune(audio_pipe_t *p, uint32_t rate, uint32_t capacity_frames);
+
+/* Frames the ring was allocated for (the creation capacity). */
+uint32_t audio_pipe_alloc_frames(const audio_pipe_t *p);
 unsigned audio_pipe_bits(const audio_pipe_t *p);     /* 16 or 24 */
 size_t audio_pipe_frame_bytes(const audio_pipe_t *p); /* 4 or 8 */
 void audio_pipe_destroy(audio_pipe_t *p);
@@ -147,6 +170,17 @@ void audio_pipe_set_gain(audio_pipe_t *p, uint32_t gain_q15);
 void audio_pipe_set_mute(audio_pipe_t *p, bool mute);
 
 void audio_pipe_get_stats(audio_pipe_t *p, audio_pipe_stats_t *st, bool reset_peak);
+
+/*
+ * Low-water mark (CONFIG_AUDIO_PIPE_LOW_WATER): the lowest fill, in frames,
+ * the ring had right after a read while audio was flowing, since the
+ * previous call; reading resets it. A fill that falls is the margin of the
+ * Wi-Fi delivery running out before the first underrun. Its own reset
+ * leaves the peak and the counters of audio_pipe_get_stats() to their
+ * reader. false when no read happened while audio was flowing since the
+ * previous call, and always when the option is off.
+ */
+bool audio_pipe_take_low_water(audio_pipe_t *p, uint32_t *frames);
 
 #ifdef __cplusplus
 }

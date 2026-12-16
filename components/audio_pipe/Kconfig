@@ -1,0 +1,14 @@
+menu "Audio pipe (audio_pipe)"
+
+    config AUDIO_PIPE_LOW_WATER
+        bool "Track the pipe's low-water mark"
+        default n
+        help
+            Keeps the lowest fill the PCM pipe had after a read while audio
+            was flowing, with its own read-and-reset call
+            (audio_pipe_take_low_water()). A falling minimum shows the
+            margin of the Wi-Fi delivery running out before the first
+            underrun; the coexistence policy reads it once per second.
+            Costs one comparison per read. Off, the call reports nothing.
+
+endmenu
