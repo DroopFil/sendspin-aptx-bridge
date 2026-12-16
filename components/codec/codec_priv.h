@@ -89,6 +89,90 @@ _Static_assert(CONFIG_BT_A2DP_CODEC_VENDOR_VALUE_LEN_MAX >= CODEC_APTX_HD_VALUE_
 bool codec_aptx_hd_is_aptx_hd(const esp_a2d_mcc_t *mcc);
 #endif
 
+/* --- LDAC ------------------------------------------------------------------ */
+
+/*
+ * Identifiers and value octets of the LDAC codec information element (the
+ * vendor IDs and bit values are compiled in every build, so that the
+ * endpoint selection can name LDAC; the back end exists only with
+ * CODEC_LDAC_ENABLED). Value octet 0: sampling frequencies in bits 5..0
+ * (0x20 44.1 kHz, 0x10 48 kHz, 0x08 88.2 kHz, 0x04 96 kHz, 0x02 176.4 kHz,
+ * 0x01 192 kHz). Value octet 1: channel modes in bits 2..0 (0x04 mono,
+ * 0x02 dual channel, 0x01 stereo). The other bits are reserved: zero when
+ * sent, ignored when received.
+ */
+#define CODEC_LDAC_VENDOR_ID     { 0x2D, 0x01, 0x00, 0x00 }
+#define CODEC_LDAC_CODEC_ID      { 0xAA, 0x00 }
+#define CODEC_LDAC_VALUE_LEN     2
+#define CODEC_LDAC_SF_MASK       0x3F
+#define CODEC_LDAC_SF_44100      0x20
+#define CODEC_LDAC_SF_48000      0x10
+#define CODEC_LDAC_SF_88200      0x08
+#define CODEC_LDAC_SF_96000      0x04
+#define CODEC_LDAC_CH_MASK       0x07
+#define CODEC_LDAC_CH_MONO       0x04
+#define CODEC_LDAC_CH_DUAL       0x02
+#define CODEC_LDAC_CH_STEREO     0x01
+
+/*
+ * Media payload header, one octet in front of the frames: bit 7
+ * fragmented, bit 6 start, bit 5 last, bit 4 reserved, bits 3..0 number of
+ * frames. Packets are never fragmented, so the octet is the frame count.
+ */
+#define CODEC_LDAC_HDR_LEN       1
+#define CODEC_LDAC_HDR_NUM_MASK  0x0F
+#define CODEC_LDAC_FRAMES_MAX    15     /* limit of the header field */
+#define CODEC_LDAC_FPP_MIN       2      /* never one frame per packet (LDAC over A2DP) */
+#define CODEC_LDAC_FPP_MAX       6      /* bounds a packet to 768 PCM frames, 1536 at 88.2 / 96 kHz */
+/*
+ * Frame octets per packet (codec.h: CODEC_LDAC_PKT_SMALL / _LARGE). 2-DH5:
+ * 679 - 4 (L2CAP) - 12 (RTP) - 1 (payload header) = 662, whole frames of
+ * every level fit in 660. 3-DH5: 1021 - 17 = 1004, whole frames in 990.
+ * Headers around the frames on the baseband: L2CAP 4, RTP 12, payload
+ * header 1.
+ */
+#define CODEC_LDAC_PKT_2DH5      CODEC_LDAC_PKT_SMALL
+#define CODEC_LDAC_PKT_3DH5      CODEC_LDAC_PKT_LARGE
+#define CODEC_LDAC_PKT_OVERHEAD  17u
+
+/* Identity only (vendor ID, codec ID, a storable value length). */
+bool codec_ldac_is_ldac(const esp_a2d_mcc_t *mcc);
+
+#if CODEC_LDAC_ENABLED
+_Static_assert(CONFIG_BT_A2DP_CODEC_VENDOR_VALUE_LEN_MAX >= CODEC_LDAC_VALUE_LEN,
+               "LDAC needs CONFIG_BT_A2DP_CODEC_VENDOR_VALUE_LEN_MAX >= 2");
+_Static_assert(CODEC_LDAC_FPP_MAX <= CODEC_LDAC_FRAMES_MAX, "frames per packet within the header field");
+#endif
+
+/* --- vendor codec descriptors ------------------------------------------------ */
+
+/*
+ * One per vendor codec back end; codec_vendor.c dispatches the stack's
+ * vendor operations on them. select_cfg and cfg_in_caps are called only
+ * when `is` holds for the local capability and for the peer capability
+ * (configuration).
+ */
+typedef struct {
+    bool (*is)(const esp_a2d_mcc_t *mcc);
+    bool (*select_cfg)(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_t *peer_caps, esp_a2d_mcc_t *cfg);
+    bool (*cfg_in_caps)(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_t *cfg);
+    bool no_rtp_hdr;
+} codec_vendor_desc_t;
+
+extern const codec_vendor_desc_t codec_aptx_vendor_desc;
+#if CODEC_APTX_HD_ENABLED
+extern const codec_vendor_desc_t codec_aptx_hd_vendor_desc;
+#endif
+#if CODEC_LDAC_ENABLED
+extern const codec_vendor_desc_t codec_ldac_vendor_desc;
+#endif
+
+/* Exactly one bit set. */
+static inline bool codec_single_bit(uint8_t v)
+{
+    return v != 0 && (v & (v - 1)) == 0;
+}
+
 /* --- SBC ------------------------------------------------------------------- */
 
 #define CODEC_SBC_MIN_BITPOOL      2

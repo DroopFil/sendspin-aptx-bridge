@@ -78,13 +78,19 @@ endforeach()
 # a test shim (codec/shim); the SBC encoder library binding
 # (codec_sbc_esp.c) is target-only, the tests link a stub instead
 # (codec/sbc_lib_stub.c). Built with all of -Wall -Wextra.
-#   codec_host       with aptX HD (Kconfig CODEC_APTX_HD=y, the default)
-#   codec_host_nohd  without it (CODEC_APTX_HD=n)
-foreach(lib codec_host codec_host_nohd)
+#   codec_host         with aptX HD and LDAC (Kconfig CODEC_APTX_HD=y,
+#                      CODEC_LDAC=y; LDAC through ldac_host, the float build)
+#   codec_host_noldac  with aptX HD, without LDAC (the default configuration)
+#   codec_host_nohd    without aptX HD and LDAC (CODEC_APTX_HD=n)
+foreach(lib codec_host codec_host_noldac codec_host_nohd)
     add_library(${lib} STATIC
         "${FIRMWARE_COMPONENTS_DIR}/codec/codec.c"
         "${FIRMWARE_COMPONENTS_DIR}/codec/codec_aptx.c"
-        "${FIRMWARE_COMPONENTS_DIR}/codec/codec_sbc.c")
+        "${FIRMWARE_COMPONENTS_DIR}/codec/codec_sbc.c"
+        "${FIRMWARE_COMPONENTS_DIR}/codec/codec_vendor.c"
+        "${FIRMWARE_COMPONENTS_DIR}/codec/codec_select.c"
+        "${FIRMWARE_COMPONENTS_DIR}/codec/codec_offer.c"
+        "${FIRMWARE_COMPONENTS_DIR}/codec/codec_ldac_rate.c")
     target_include_directories(${lib} PUBLIC
         "${FIRMWARE_COMPONENTS_DIR}/codec/include"
         "${FIRMWARE_COMPONENTS_DIR}/codec"
@@ -92,7 +98,10 @@ foreach(lib codec_host codec_host_nohd)
     target_link_libraries(${lib} PUBLIC freeaptx_host)
     target_compile_options(${lib} PRIVATE -Wall -Wextra -Werror)
 endforeach()
-target_compile_definitions(codec_host PUBLIC CONFIG_CODEC_APTX_HD=1)
+target_sources(codec_host PRIVATE "${FIRMWARE_COMPONENTS_DIR}/codec/codec_ldac.c")
+target_link_libraries(codec_host PUBLIC ldac_host)
+target_compile_definitions(codec_host PUBLIC CONFIG_CODEC_APTX_HD=1 CONFIG_CODEC_LDAC=1)
+target_compile_definitions(codec_host_noldac PUBLIC CONFIG_CODEC_APTX_HD=1)
 
 # components/audio_pipe with its POSIX platform layer.
 find_package(Threads REQUIRED)

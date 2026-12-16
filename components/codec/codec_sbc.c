@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "codec_priv.h"
+#include "codec_sbc_tune.h"
 
 struct codec_enc {
     codec_sbc_params_t p;
@@ -147,7 +148,7 @@ static esp_err_t sbc_open(const esp_a2d_mcc_t *cfg, codec_enc_t **out)
     return ESP_OK;
 }
 
-static esp_err_t sbc_packet_plan(const codec_enc_t *enc, uint16_t payload_max, codec_plan_t *plan)
+static esp_err_t sbc_packet_plan(codec_enc_t *enc, uint16_t payload_max, codec_plan_t *plan)
 {
     unsigned n = payload_max / enc->p.frame_len;
 
@@ -204,6 +205,103 @@ static void sbc_close(codec_enc_t *enc)
         codec_sbc_lib_close(enc->lib);
         free(enc);
     }
+}
+
+/* --- settings (codec_sbc_tune.h) ------------------------------------------------- */
+
+bool codec_sbc_tune_is_default(const codec_sbc_tune_t *t)
+{
+    return t->mode == CODEC_SBC_MODE_JOINT && t->snr == 0 && t->bp_max == 0;
+}
+
+const char *codec_sbc_mode_name(uint8_t mode)
+{
+    switch (mode) {
+    case CODEC_SBC_MODE_JOINT:  return "joint";
+    case CODEC_SBC_MODE_STEREO: return "stereo";
+    case CODEC_SBC_MODE_DUAL:   return "dual";
+    default:                    return NULL;
+    }
+}
+
+const char *codec_sbc_cie_mode_name(uint8_t ch_mode)
+{
+    switch (ch_mode) {
+    case ESP_A2D_SBC_CIE_CH_MODE_JOINT_STEREO: return "joint";
+    case ESP_A2D_SBC_CIE_CH_MODE_STEREO:       return "stereo";
+    case ESP_A2D_SBC_CIE_CH_MODE_DUAL_CHANNEL: return "dual";
+    case ESP_A2D_SBC_CIE_CH_MODE_MONO:         return "mono";
+    default:                                   return "?";
+    }
+}
+
+static uint8_t mode_bit(uint8_t mode)
+{
+    switch (mode) {
+    case CODEC_SBC_MODE_STEREO: return ESP_A2D_SBC_CIE_CH_MODE_STEREO;
+    case CODEC_SBC_MODE_DUAL:   return ESP_A2D_SBC_CIE_CH_MODE_DUAL_CHANNEL;
+    default:                    return ESP_A2D_SBC_CIE_CH_MODE_JOINT_STEREO;
+    }
+}
+
+unsigned codec_sbc_tune_want(const esp_a2d_cie_sbc_t *cur, const esp_a2d_cie_sbc_t *peer,
+                             const codec_sbc_tune_t *t, esp_a2d_cie_sbc_t *want)
+{
+    unsigned r = 0;
+    *want = *cur;
+
+    uint8_t m = mode_bit(t->mode);
+    if (!(peer->ch_mode & m)) {
+        if (t->mode != CODEC_SBC_MODE_JOINT) {
+            r |= CODEC_SBC_TUNE_MODE_FB;
+        }
+        m = ESP_A2D_SBC_CIE_CH_MODE_JOINT_STEREO;
+    }
+    if (peer->ch_mode & m) {
+        want->ch_mode = m;
+    }
+
+    uint8_t a = t->snr ? ESP_A2D_SBC_CIE_ALLOC_MTHD_SNR : ESP_A2D_SBC_CIE_ALLOC_MTHD_LOUDNESS;
+    if (!(peer->alloc_mthd & a)) {
+        if (t->snr) {
+            r |= CODEC_SBC_TUNE_ALLOC_FB;
+        }
+        a = ESP_A2D_SBC_CIE_ALLOC_MTHD_LOUDNESS;
+    }
+    if (peer->alloc_mthd & a) {
+        want->alloc_mthd = a;
+    }
+
+    /* The stack's rule for the bitpool range: the larger minimum, the smaller maximum. */
+    unsigned lo = peer->min_bitpool > CODEC_SBC_MIN_BITPOOL ? peer->min_bitpool : CODEC_SBC_MIN_BITPOOL;
+    unsigned hi = peer->max_bitpool < CODEC_SBC_MAX_BITPOOL ? peer->max_bitpool : CODEC_SBC_MAX_BITPOOL;
+    if (t->bp_max != 0 && t->bp_max < hi) {
+        hi = t->bp_max;
+    }
+    if (hi < lo) {
+        hi = lo;
+        r |= CODEC_SBC_TUNE_BP_RAISED;
+    }
+    want->min_bitpool = (uint8_t)lo;
+    want->max_bitpool = (uint8_t)hi;
+
+    if (want->ch_mode != cur->ch_mode || want->alloc_mthd != cur->alloc_mthd ||
+        want->max_bitpool != cur->max_bitpool) {
+        r |= CODEC_SBC_TUNE_CHANGED;
+    }
+    return r;
+}
+
+uint32_t codec_sbc_bitrate(const esp_a2d_cie_sbc_t *cfg, uint8_t bitpool)
+{
+    esp_a2d_cie_sbc_t c = *cfg;
+    c.min_bitpool = CODEC_SBC_MIN_BITPOOL;
+    c.max_bitpool = bitpool;
+    codec_sbc_params_t p;
+    if (codec_sbc_params_from_cie(&c, &p) != ESP_OK || p.frame_samples == 0) {
+        return 0;
+    }
+    return (uint32_t)(((uint64_t)p.frame_len * 8u * p.rate_hz) / p.frame_samples);
 }
 
 const codec_ops_t codec_sbc_ops = {

@@ -12,4 +12,16 @@ menu "A2DP source codecs (codec)"
             SBC. Off: aptX HD is refused like any unknown vendor codec and
             only aptX and SBC are available.
 
+    config CODEC_LDAC
+        bool "LDAC"
+        depends on BT_A2DP_CODEC_VENDOR_ENABLED
+        default y
+        help
+            Build the LDAC back end (codec_ldac_ops, Sony's libldac through
+            components/ldac) and accept LDAC in the vendor codec operations.
+            Needs BT_A2DP_CODEC_VENDOR_VALUE_LEN_MAX >= 2. Off: LDAC is
+            refused like any unknown vendor codec. Sony's NOTICE in
+            components/ldac/libldac ties the use of LDAC in products to its
+            certification process.
+
 endmenu

@@ -194,7 +194,11 @@ int main(void)
 #else
         CHECK(codec_for_mcc(&hd) == NULL);
 #endif
+#if CODEC_AAC_ENABLED
+        CHECK(codec_for_mcc(&aac) == &codec_aac_ops);
+#else
         CHECK(codec_for_mcc(&aac) == NULL);
+#endif
         CHECK(codec_for_mcc(NULL) == NULL);
     }
 

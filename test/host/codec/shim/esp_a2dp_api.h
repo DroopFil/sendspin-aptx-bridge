@@ -32,6 +32,14 @@
 #define ESP_A2D_MCT_NON_A2DP    (0xff)
 typedef uint8_t esp_a2d_mct_t;
 
+/* M24 (MPEG-2, 4 AAC) bit values, as in esp_a2dp_api.h. */
+#define ESP_A2D_M24_CIE_OBJ_TYPE_2_AAC_LC       (0x40)
+#define ESP_A2D_M24_CIE_OBJ_TYPE_4_AAC_LC       (0x20)
+#define ESP_A2D_M24_CIE_SF1_44K                 (0x01)
+#define ESP_A2D_M24_CIE_SF2_48K                 (0x08)
+#define ESP_A2D_M24_CIE_CH_1                    (0x08)
+#define ESP_A2D_M24_CIE_CH_2                    (0x04)
+
 #define ESP_A2D_SBC_CIE_SF_16K                  (0x8)
 #define ESP_A2D_SBC_CIE_SF_32K                  (0x4)
 #define ESP_A2D_SBC_CIE_SF_44K                  (0x2)

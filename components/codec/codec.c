@@ -23,6 +23,16 @@ const codec_ops_t *codec_for_mcc(const esp_a2d_mcc_t *mcc)
         return &codec_aptx_hd_ops;
     }
 #endif
+#if CODEC_LDAC_ENABLED
+    if (codec_ldac_is_ldac(mcc)) {
+        return &codec_ldac_ops;
+    }
+#endif
+#if CODEC_AAC_ENABLED
+    if (mcc->type == ESP_A2D_MCT_M24) {
+        return &codec_aac_ops;
+    }
+#endif
     return NULL;
 }
 
@@ -63,6 +73,31 @@ uint32_t codec_cfg_rate(const esp_a2d_mcc_t *cfg)
         default: return 0;
         }
     }
+#if CODEC_AAC_ENABLED
+    if (cfg->type == ESP_A2D_MCT_M24) {
+        /* One rate: 44.1 kHz in octet 1, 48 kHz in the upper half of octet 2, nothing else. */
+        const uint8_t *v = (const uint8_t *)&cfg->cie.m24_info;
+        uint8_t sf1 = v[1], sf2 = (uint8_t)(v[2] & 0xF0u);
+        if (sf1 == 0x01u && sf2 == 0) {
+            return CODEC_RATE_44K;
+        }
+        if (sf1 == 0 && sf2 == 0x80u) {
+            return CODEC_RATE_48K;
+        }
+        return 0;
+    }
+#endif
+#if CODEC_LDAC_ENABLED
+    if (codec_ldac_is_ldac(cfg)) {
+        switch (cfg->cie.vendor_info.value[0] & CODEC_LDAC_SF_MASK) {
+        case CODEC_LDAC_SF_44100: return CODEC_RATE_44K;
+        case CODEC_LDAC_SF_48000: return CODEC_RATE_48K;
+        case CODEC_LDAC_SF_88200: return CODEC_RATE_88K;
+        case CODEC_LDAC_SF_96000: return CODEC_RATE_96K;
+        default: return 0;
+        }
+    }
+#endif
     bool aptx = codec_aptx_is_aptx(cfg);
 #if CODEC_APTX_HD_ENABLED
     aptx = aptx || codec_aptx_hd_is_aptx_hd(cfg);

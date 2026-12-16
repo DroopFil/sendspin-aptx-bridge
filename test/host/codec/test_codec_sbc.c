@@ -11,6 +11,7 @@
 #include "check.h"
 #include "codec.h"
 #include "codec_priv.h"
+#include "codec_sbc_tune.h"
 #include "sbc_lib_stub.h"
 
 static esp_a2d_mcc_t cfg(uint8_t sf, uint8_t ch, uint8_t blk, uint8_t sb, uint8_t alloc, uint8_t minbp, uint8_t maxbp)
@@ -246,6 +247,112 @@ int main(void)
         unsigned closes = sbc_stub.close_count;
         codec_sbc_ops.close(enc);
         CHECK_EQ(sbc_stub.close_count, closes + 1);
+    }
+
+    /* Settings: the configuration asked for on a link the stack configured. */
+    {
+        const uint8_t SF48 = ESP_A2D_SBC_CIE_SF_48K;
+        /* A speaker listing everything, bitpool 2..49; the stack's choice: joint, loudness, 2..49. */
+        esp_a2d_mcc_t peer = cfg(SF44 | SF48, JS | ST | DU | MO, B16 | B12 | B8 | B4, S8 | S4, LOUD | SNR, 2, 49);
+        esp_a2d_mcc_t cur = cfg(SF48, JS, B16, S8, LOUD, 2, 49);
+        esp_a2d_cie_sbc_t w;
+        codec_sbc_tune_t t = { 0 };
+        CHECK(codec_sbc_tune_is_default(&t));
+        CHECK_EQ(codec_sbc_tune_want(&cur.cie.sbc_info, &peer.cie.sbc_info, &t, &w), 0);
+        CHECK(memcmp(&w, &cur.cie.sbc_info, sizeof(w)) == 0);
+
+        t.mode = CODEC_SBC_MODE_DUAL;
+        CHECK(!codec_sbc_tune_is_default(&t));
+        CHECK_EQ(codec_sbc_tune_want(&cur.cie.sbc_info, &peer.cie.sbc_info, &t, &w), CODEC_SBC_TUNE_CHANGED);
+        CHECK_EQ(w.ch_mode, DU);
+        CHECK_EQ(w.alloc_mthd, LOUD);
+        CHECK_EQ(w.samp_freq, SF48);
+        CHECK_EQ(w.block_len, B16);
+        CHECK_EQ(w.num_subbands, S8);
+        CHECK_EQ(w.min_bitpool, 2);
+        CHECK_EQ(w.max_bitpool, 49);
+
+        t.bp_max = 38;
+        t.snr = 1;
+        CHECK_EQ(codec_sbc_tune_want(&cur.cie.sbc_info, &peer.cie.sbc_info, &t, &w), CODEC_SBC_TUNE_CHANGED);
+        CHECK_EQ(w.max_bitpool, 38);
+        CHECK_EQ(w.alloc_mthd, SNR);
+
+        /* A limit above the speaker's maximum changes nothing; our 53 caps a larger speaker. */
+        t = (codec_sbc_tune_t){ .mode = CODEC_SBC_MODE_JOINT, .snr = 0, .bp_max = 53 };
+        CHECK_EQ(codec_sbc_tune_want(&cur.cie.sbc_info, &peer.cie.sbc_info, &t, &w), 0);
+        esp_a2d_mcc_t big = cfg(SF48, JS | ST | DU | MO, B16, S8, LOUD | SNR, 2, 250);
+        t.bp_max = 0;
+        codec_sbc_tune_want(&cur.cie.sbc_info, &big.cie.sbc_info, &t, &w);
+        CHECK_EQ(w.max_bitpool, 53);
+
+        /* A limit below the speaker's minimum: its minimum. */
+        esp_a2d_mcc_t hi_min = cfg(SF48, JS | DU, B16, S8, LOUD, 20, 49);
+        esp_a2d_mcc_t cur2 = cfg(SF48, JS, B16, S8, LOUD, 20, 49);
+        t = (codec_sbc_tune_t){ .mode = CODEC_SBC_MODE_DUAL, .snr = 0, .bp_max = 10 };
+        CHECK_EQ(codec_sbc_tune_want(&cur2.cie.sbc_info, &hi_min.cie.sbc_info, &t, &w),
+                 CODEC_SBC_TUNE_CHANGED | CODEC_SBC_TUNE_BP_RAISED);
+        CHECK_EQ(w.min_bitpool, 20);
+        CHECK_EQ(w.max_bitpool, 20);
+
+        /* A speaker without dual channel or SNR: joint stereo and loudness, reported. */
+        esp_a2d_mcc_t js_only = cfg(SF48, JS | MO, B16, S8, LOUD, 2, 49);
+        t = (codec_sbc_tune_t){ .mode = CODEC_SBC_MODE_DUAL, .snr = 1, .bp_max = 0 };
+        CHECK_EQ(codec_sbc_tune_want(&cur.cie.sbc_info, &js_only.cie.sbc_info, &t, &w),
+                 CODEC_SBC_TUNE_MODE_FB | CODEC_SBC_TUNE_ALLOC_FB);
+        CHECK_EQ(w.ch_mode, JS);
+        CHECK_EQ(w.alloc_mthd, LOUD);
+
+        /* Stereo where listed. */
+        t = (codec_sbc_tune_t){ .mode = CODEC_SBC_MODE_STEREO };
+        CHECK_EQ(codec_sbc_tune_want(&cur.cie.sbc_info, &peer.cie.sbc_info, &t, &w), CODEC_SBC_TUNE_CHANGED);
+        CHECK_EQ(w.ch_mode, ST);
+
+        CHECK(strcmp(codec_sbc_mode_name(CODEC_SBC_MODE_DUAL), "dual") == 0);
+        CHECK(codec_sbc_mode_name(7) == NULL);
+        CHECK(strcmp(codec_sbc_cie_mode_name(JS), "joint") == 0);
+        CHECK(strcmp(codec_sbc_cie_mode_name(DU), "dual") == 0);
+    }
+
+    /* Bit rates and packets of the modes, 16 blocks, 8 subbands. */
+    {
+        const uint8_t SF48 = ESP_A2D_SBC_CIE_SF_48K;
+        esp_a2d_mcc_t c = cfg(SF48, JS, B16, S8, LOUD, 2, 49);
+        CHECK_EQ(codec_sbc_frame_len(JS, 16, 8, 49), 111);
+        CHECK_EQ(codec_sbc_bitrate(&c.cie.sbc_info, 49), 333000);
+        c.cie.sbc_info.ch_mode = ST;
+        CHECK_EQ(codec_sbc_bitrate(&c.cie.sbc_info, 49), 330000);
+        c.cie.sbc_info.ch_mode = DU;
+        CHECK_EQ(codec_sbc_frame_len(DU, 16, 8, 49), 208);
+        CHECK_EQ(codec_sbc_bitrate(&c.cie.sbc_info, 49), 624000);
+        CHECK_EQ(codec_sbc_bitrate(&c.cie.sbc_info, 45), 576000);
+        CHECK_EQ(codec_sbc_bitrate(&c.cie.sbc_info, 38), 492000);
+        c.cie.sbc_info.samp_freq = SF44;
+        CHECK_EQ(codec_sbc_bitrate(&c.cie.sbc_info, 49), 573300);
+        c.cie.sbc_info.ch_mode = JS;
+        CHECK_EQ(codec_sbc_bitrate(&c.cie.sbc_info, 49), 305943);   /* 111 * 8 * 44100 / 128, rounded down */
+        c.cie.sbc_info.ch_mode = MO;
+        CHECK_EQ(codec_sbc_bitrate(&c.cie.sbc_info, 49), 0);   /* mono is not used */
+
+        /* Packets on a 659-octet payload limit: 5 joint frames, 3 dual ones. */
+        static const struct { uint8_t sf, ch, bp; uint16_t frames, payload; } k[] = {
+            { ESP_A2D_SBC_CIE_SF_48K, JS, 49, 5 * 128, 5 * 111 },
+            { ESP_A2D_SBC_CIE_SF_48K, ST, 49, 5 * 128, 5 * 110 },
+            { ESP_A2D_SBC_CIE_SF_48K, DU, 49, 3 * 128, 3 * 208 },
+            { ESP_A2D_SBC_CIE_SF_48K, DU, 45, 3 * 128, 3 * 192 },
+            { ESP_A2D_SBC_CIE_SF_48K, DU, 38, 4 * 128, 4 * 164 },
+            { ESP_A2D_SBC_CIE_SF_44K, DU, 49, 3 * 128, 3 * 208 },
+        };
+        for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+            esp_a2d_mcc_t m = cfg(k[i].sf, k[i].ch, B16, S8, LOUD, 2, k[i].bp);
+            codec_enc_t *enc = NULL;
+            CHECK_EQ(codec_sbc_ops.open(&m, &enc), ESP_OK);
+            codec_plan_t plan;
+            CHECK_EQ(codec_sbc_ops.packet_plan(enc, 659, &plan), ESP_OK);
+            CHECK_EQ(plan.pattern[0], k[i].frames);
+            CHECK_EQ(plan.max_payload, k[i].payload);
+            codec_sbc_ops.close(enc);
+        }
     }
 
     return check_result("codec.sbc");

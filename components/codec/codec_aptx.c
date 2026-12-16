@@ -1,6 +1,6 @@
 /*
- * aptX and aptX HD back ends (libfreeaptx through aptx16) and the vendor
- * codec operations for the Bluetooth stack. Both variants share this code;
+ * aptX and aptX HD back ends (libfreeaptx through aptx16) and their vendor
+ * codec descriptors (codec_vendor.c). Both variants share this code;
  * they differ in identifiers, value length, codeword size, RTP header and
  * packet plan, which a variant descriptor carries.
  *
@@ -132,36 +132,12 @@ bool codec_aptx_hd_is_aptx_hd(const esp_a2d_mcc_t *mcc)
 }
 #endif
 
-/* The variant mcc belongs to, or NULL. */
-static const aptx_variant_t *variant_of(const esp_a2d_mcc_t *mcc)
+/* --- vendor codec descriptors (Bluetooth stack task, through codec_vendor.c) -- */
+
+/* local_caps and peer_caps are this variant (the dispatcher checked `is` for both). */
+static bool aptx_select_cfg(const aptx_variant_t *v, const esp_a2d_mcc_t *local_caps,
+                            const esp_a2d_mcc_t *peer_caps, esp_a2d_mcc_t *cfg)
 {
-    if (is_variant(&s_aptx, mcc)) {
-        return &s_aptx;
-    }
-#if CODEC_APTX_HD_ENABLED
-    if (is_variant(&s_aptx_hd, mcc)) {
-        return &s_aptx_hd;
-    }
-#endif
-    return NULL;
-}
-
-/* Exactly one bit set. */
-static bool single_bit(uint8_t v)
-{
-    return v != 0 && (v & (v - 1)) == 0;
-}
-
-/* --- vendor codec operations (Bluetooth stack task) ------------------------- */
-
-bool codec_vendor_select_cfg(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_t *peer_caps,
-                             esp_a2d_mcc_t *cfg)
-{
-    const aptx_variant_t *v = variant_of(local_caps);
-
-    if (cfg == NULL || v == NULL || !is_variant(v, peer_caps)) {
-        return false;
-    }
     /*
      * Classic aptX has a single value octet and tolerates a peer that sends
      * more (only the first is read). aptX HD has a fixed length; anything
@@ -182,16 +158,13 @@ bool codec_vendor_select_cfg(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_
     return true;
 }
 
-bool codec_vendor_cfg_in_caps(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_t *cfg)
+static bool aptx_cfg_in_caps(const aptx_variant_t *v, const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_t *cfg)
 {
-    const aptx_variant_t *v = variant_of(local_caps);
-
-    if (v == NULL || !is_variant(v, cfg) || cfg->cie.vendor_info.value_len != v->value_len ||
-        local_caps->cie.vendor_info.value_len != v->value_len) {
+    if (cfg->cie.vendor_info.value_len != v->value_len || local_caps->cie.vendor_info.value_len != v->value_len) {
         return false;
     }
     uint8_t f = cfg->cie.vendor_info.value[0];
-    if (!single_bit(f & CODEC_APTX_SF_MASK) || !single_bit(f & CODEC_APTX_CH_MASK)) {
+    if (!codec_single_bit(f & CODEC_APTX_SF_MASK) || !codec_single_bit(f & CODEC_APTX_CH_MASK)) {
         return false;
     }
     /* No bit the local capability lacks; for aptX HD that keeps the reserved octets zero. */
@@ -203,17 +176,44 @@ bool codec_vendor_cfg_in_caps(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc
     return true;
 }
 
-bool codec_vendor_no_rtp_hdr(const esp_a2d_mcc_t *cfg)
+static bool vd_aptx_select_cfg(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_t *peer_caps, esp_a2d_mcc_t *cfg)
 {
-    /* Classic aptX goes without the RTP header; aptX HD carries it. */
-    return codec_aptx_is_aptx(cfg);
+    return aptx_select_cfg(&s_aptx, local_caps, peer_caps, cfg);
 }
 
-const esp_a2d_vendor_codec_ops_t codec_vendor_ops = {
-    .select_cfg = codec_vendor_select_cfg,
-    .cfg_in_caps = codec_vendor_cfg_in_caps,
-    .no_rtp_hdr = codec_vendor_no_rtp_hdr,
+static bool vd_aptx_cfg_in_caps(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_t *cfg)
+{
+    return aptx_cfg_in_caps(&s_aptx, local_caps, cfg);
+}
+
+/* Classic aptX goes without the RTP header. */
+const codec_vendor_desc_t codec_aptx_vendor_desc = {
+    .is = codec_aptx_is_aptx,
+    .select_cfg = vd_aptx_select_cfg,
+    .cfg_in_caps = vd_aptx_cfg_in_caps,
+    .no_rtp_hdr = true,
 };
+
+#if CODEC_APTX_HD_ENABLED
+static bool vd_aptx_hd_select_cfg(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_t *peer_caps,
+                                  esp_a2d_mcc_t *cfg)
+{
+    return aptx_select_cfg(&s_aptx_hd, local_caps, peer_caps, cfg);
+}
+
+static bool vd_aptx_hd_cfg_in_caps(const esp_a2d_mcc_t *local_caps, const esp_a2d_mcc_t *cfg)
+{
+    return aptx_cfg_in_caps(&s_aptx_hd, local_caps, cfg);
+}
+
+/* aptX HD carries the RTP header. */
+const codec_vendor_desc_t codec_aptx_hd_vendor_desc = {
+    .is = codec_aptx_hd_is_aptx_hd,
+    .select_cfg = vd_aptx_hd_select_cfg,
+    .cfg_in_caps = vd_aptx_hd_cfg_in_caps,
+    .no_rtp_hdr = false,
+};
+#endif
 
 /* --- encoder ---------------------------------------------------------------- */
 
@@ -264,7 +264,7 @@ uint16_t codec_aptx_hd_packet_octets(void)
 }
 #endif
 
-static esp_err_t be_aptx_packet_plan(const codec_enc_t *enc, uint16_t payload_max, codec_plan_t *plan)
+static esp_err_t be_aptx_packet_plan(codec_enc_t *enc, uint16_t payload_max, codec_plan_t *plan)
 {
     const unsigned cw = enc->v->codeword_bytes;
     uint16_t cap = (uint16_t)(payload_max - payload_max % cw);
