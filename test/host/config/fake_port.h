@@ -30,3 +30,16 @@ void fake_put_str(const char *key, const char *val);
 void fake_put_u32(const char *key, uint32_t val);
 void fake_put_blob(const char *key, const void *buf, size_t len);
 bool fake_has(const char *key);
+
+/* One stored entry as fake_dump() lists it. type: 's' string (data holds the
+ * terminating NUL), 'u' u32 (data holds 4 bytes, host order), 'b' blob. */
+typedef struct {
+    const char *key;
+    char type;
+    const uint8_t *data;
+    size_t len;
+} fake_entry_t;
+
+/* Every stored entry, in storage slot order, into out (at most max);
+ * returns how many there are. The pointers stay valid until the next write. */
+unsigned fake_dump(fake_entry_t *out, unsigned max);

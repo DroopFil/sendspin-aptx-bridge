@@ -19,16 +19,18 @@
  * getters (and even setters). Listeners must return quickly; anything slow
  * belongs in the listener's own task.
  *
- * Secrets: the Wi-Fi password is returned only by cfg_get_wifi(); the
- * formatted outputs of this module (cfg_get_by_key, cfg_format_all) show
- * "<set>" or "<none>" in its place.
+ * Secrets: the Wi-Fi password and the access point key are returned only by
+ * cfg_get_wifi() and cfg_get_ap_key(); the formatted outputs of this module
+ * (cfg_get_by_key, cfg_format_all) show "<set>" or "<none>" in their place.
  *
  * Defaults:
  *   wifi_ssid / wifi_password  empty (no network; Wi-Fi stays idle)
  *   name           "aptx-bridge-xxxx" from the station MAC; also the host name
  *   speaker_addr   none
  *   speaker_name   empty (none)
- *   codec          auto (aptX HD, then aptX, then SBC)
+ *   codec          auto (LDAC, aptX HD, aptX, SBC); ldac (the same ranking)
+ *                  is stored in every image and ranks as aptxhd in an
+ *                  image without LDAC
  *   delay          200 ms (Sendspin output delay: the speaker's own latency)
  *   ring           200 ms (PCM ring depth)
  *   volume         50
@@ -39,11 +41,84 @@
  *                  encoder, 16 | 24; default 24. 24 bits reach the codec
  *                  only with aptX HD; SBC and classic aptX carry 16 (the
  *                  bridge then asks Sendspin for 16 bits).
- *   sendspin_buf   0 (the Sendspin library's default audio buffer)
+ *   sendspin_buf   0 (automatic: the Sendspin library's default audio
+ *                  buffer, a larger one when a rate above 48 kHz is
+ *                  offered; sendspin_player/ss_buf_auto.h)
  *   sendspin_guest off (only paired servers may play; see sendspin_player.h)
  *   bt_afh         auto (keep Bluetooth off the connected Wi-Fi channel) | off
  *   bt_role        master (ask for the piconet master role on the audio
- *                  link) | any (accept the role the speaker sets)
+ *                  link; in an image with the link policy also drop and
+ *                  page again a link the speaker keeps slave) | ask (ask
+ *                  for the master role only) | any (accept the role the
+ *                  speaker sets); default master. Without the link policy
+ *                  ask behaves as master.
+ *   ldac_q         LDAC quality: auto | hq | sq | mq; default hq. Stored in
+ *                  every image; only an image with LDAC applies it. With the
+ *                  coexistence policy it is the best level wanted ("up to"):
+ *                  the policy may play a lower one and says why.
+ *   coex           coexistence policy: auto (an own scheme table for the
+ *                  streams that need one) | stock (always the coexistence
+ *                  library's own scheme; the LDAC level follows what it
+ *                  carries); default auto. Stored in every image; only an
+ *                  image with the policy (CONFIG_BRIDGE_COEX_POLICY) applies
+ *                  it.
+ *   aac_br         AAC bit rate wanted: auto (320 kbit/s where the link
+ *                  carries it, else the highest rate one baseband packet
+ *                  per frame carries) | 96..320 (kbit/s); default auto.
+ *                  Stored in every image; only an image with AAC applies
+ *                  it, to links planned after the change.
+ *   sbc            SBC link settings: MODE[,ALLOC][,BP] with MODE joint |
+ *                  stereo | dual, ALLOC loudness | snr, BP auto | 2..53
+ *                  (upper bitpool limit); default joint,loudness,auto (the
+ *                  stack's own choice). Applied to the running link by a
+ *                  reconfiguration, within what the speaker lists.
+ *   rate_max       highest rate offered to Sendspin: 48000 | 96000 | auto
+ *                  (the highest the link can run, 96000 today); default
+ *                  96000. Above 48 kHz only on an LDAC link whose speaker
+ *                  has the rate, at 24 bits and LDAC quality auto, hq or sq;
+ *                  every other link, and every image without LDAC, is
+ *                  offered 48 kHz at most whatever the setting.
+ *   rate_mode      fixed (one rate; the server converts to it: the base
+ *                  rate when the cap is 48000 and the link runs it, else
+ *                  the highest link rate under the cap) | follow (every
+ *                  link rate under the cap; the link changes rate with the
+ *                  stream); default fixed. With rate_max 48000 and
+ *                  rate_mode fixed the bridge offers the base rate alone.
+ *                  Both are stored in
+ *                  every image; an image without LDAC has no codec above
+ *                  48 kHz and ignores them.
+ *   netcon_port    TCP port of the network console (components/netcon):
+ *                  0 (the build's CONFIG_NETCON_PORT) or 1..65535; default
+ *                  0. Stored in every image; only an image with the network
+ *                  console uses it.
+ *   wifi_ch        Wi-Fi channel the station may join: 0 (any, the
+ *                  default) or 1..13. With a channel set only access
+ *                  points of the network on it are joined; after a few
+ *                  scans without one the station joins on any channel
+ *                  (cfg_wifi_pin.h).
+ *   serial         The serial console: on, off or default (the build's
+ *                  choice, CONFIG_CFG_SERIAL_CONSOLE_DEFAULT_ON). Only an
+ *                  image with the network console honours off; images
+ *                  without it, and the recovery image, always start the
+ *                  serial console.
+ *   netcon         The network console: on, off or default (on); only
+ *                  an image with it (CONFIG_NETCON) uses it. Both take
+ *                  effect at the next start; a console that is off is not
+ *                  created at all. netcon = off is honoured only while the
+ *                  serial console is on (cfg_console_plan.h).
+ *   ota_port       TCP port of the update trigger (components/ota, with
+ *                  CONFIG_BRIDGE_OTA): 0 (the build's
+ *                  CONFIG_BRIDGE_OTA_TRIGGER_PORT) or 1..65535; default 0.
+ *                  Stored in every image; only an image with update support
+ *                  uses it.
+ *   ap             set-up access point: auto (up only while no Wi-Fi
+ *                  credentials are stored, or the stored network gives no
+ *                  address for a while) | on (always up, also next to a
+ *                  playing stream); default auto. Used by every image with
+ *                  an access point (cfg_ap.h).
+ *   ap_key         key of that access point: empty (open, the state of a new
+ *                  module) or 8..63 printable characters (WPA2); default
+ *                  empty. Shown as <set> or <none>.
  */
 
 #pragma once
@@ -53,19 +128,27 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "cfg_console_plan.h"
+#include "cfg_nvs_keys.h"
 #include "cfg_values.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define CFG_NVS_NAMESPACE "bridge_cfg"
+/* CFG_NVS_NAMESPACE and the key names: cfg_nvs_keys.h. */
 
 #define CFG_DEFAULT_OUTPUT_DELAY_MS 200
 #define CFG_DEFAULT_RING_MS         200
 #define CFG_DEFAULT_VOLUME          50
 #define CFG_DEFAULT_RATE            48000
 #define CFG_DEFAULT_BITS            24
+#define CFG_DEFAULT_LDAC_Q          CFG_LDAC_Q_HQ
+#define CFG_DEFAULT_RATE_MAX        CFG_RATE_MAX_96K
+#define CFG_DEFAULT_RATE_MODE       CFG_RATE_MODE_FIXED
+#define CFG_NETCON_PORT_MAX         65535
+#define CFG_OTA_PORT_MAX            65535
+#define CFG_WIFI_CH_MAX             13
 
 /* What changed, passed to change listeners. */
 typedef enum {
@@ -83,6 +166,18 @@ typedef enum {
     CFG_KEY_BT_ROLE,
     CFG_KEY_RATE,
     CFG_KEY_BITS,
+    CFG_KEY_LDAC_Q,
+    CFG_KEY_COEX,
+    CFG_KEY_RATE_MAX,
+    CFG_KEY_RATE_MODE,
+    CFG_KEY_NETCON_PORT,
+    CFG_KEY_OTA_PORT,
+    CFG_KEY_WIFI_CH,
+    CFG_KEY_SERIAL,
+    CFG_KEY_NETCON,
+    CFG_KEY_AP,            /* ap and/or ap_key */
+    CFG_KEY_AAC_BR,
+    CFG_KEY_SBC,
     CFG_KEY_ALL,           /* factory reset: every value is back at its default */
 } cfg_key_t;
 
@@ -125,12 +220,46 @@ uint32_t cfg_get_sendspin_buf_kb(void);
 bool cfg_get_sendspin_guest(void);
 /* Bluetooth hop set follows the Wi-Fi channel (bt_afh=auto). */
 bool cfg_get_bt_afh_auto(void);
-/* Ask for the master role on the audio link (bt_role=master). */
+/* Ask for the master role on the audio link (bt_role=master or ask). */
 bool cfg_get_bt_master(void);
+cfg_bt_role_t cfg_get_bt_role(void);
+/* "master", "ask", "any". */
+const char *cfg_bt_role_name(cfg_bt_role_t role);
 /* Sampling rate, 44100 or 48000. */
 uint32_t cfg_get_rate(void);
 /* Sample width, 16 or 24. */
 uint32_t cfg_get_bits(void);
+/* LDAC quality. */
+cfg_ldac_q_t cfg_get_ldac_q(void);
+/* Coexistence policy kept to the library's own scheme (coex=stock). */
+bool cfg_get_coex_stock(void);
+/* Highest rate offered to Sendspin. */
+cfg_rate_max_t cfg_get_rate_max(void);
+/* One rate offered, or every link rate. */
+cfg_rate_mode_t cfg_get_rate_mode(void);
+/* TCP port of the network console; 0 means the build's default. */
+uint32_t cfg_get_netcon_port(void);
+/* TCP port of the update trigger (components/ota); 0 means the build's default. */
+uint32_t cfg_get_ota_port(void);
+/* Wi-Fi channel the station may join; 0 means any. */
+uint32_t cfg_get_wifi_ch(void);
+/* The stored console settings (see "serial" and "netcon" above):
+ * CFG_CONSOLE_OFF, CFG_CONSOLE_ON or CFG_CONSOLE_DEFAULT. */
+uint32_t cfg_get_serial(void);
+uint32_t cfg_get_netcon(void);
+/* The consoles this start runs, from the two settings and the build. */
+cfg_console_plan_t cfg_console_plan_now(void);
+/* Before cfg_console_start(): this image starts the serial console whatever is stored (recovery). */
+void cfg_console_serial_always(void);
+/* ap = on (false: auto). */
+bool cfg_get_ap_on(void);
+/* The access point key into key (empty: open); returns true when one is set.
+ * key may be NULL to ask only whether one is set. */
+bool cfg_get_ap_key(char key[CFG_AP_KEY_MAX]);
+/* AAC bit rate wanted in kbit/s; 0: auto. */
+uint32_t cfg_get_aac_br_kbps(void);
+/* SBC settings, packed (CFG_SBC_MODE(), CFG_SBC_SNR(), CFG_SBC_BP()). */
+uint32_t cfg_get_sbc(void);
 
 /* --- Setters: validate, write + commit, update cache, notify -----------
  * ESP_ERR_INVALID_ARG for a value that fails validation (nothing written),
@@ -161,6 +290,8 @@ esp_err_t cfg_set_transport(cfg_transport_t transport);
 esp_err_t cfg_set_sendspin_buf_kb(uint32_t kb);
 esp_err_t cfg_set_sendspin_guest(bool on);
 esp_err_t cfg_set_bt_afh_auto(bool on);
+esp_err_t cfg_set_bt_role(cfg_bt_role_t role);
+/* on: master, off: any. */
 esp_err_t cfg_set_bt_master(bool on);
 /* 44100 or 48000. A change restarts the Sendspin client and, on a live
  * Bluetooth link, reconnects it with endpoints at the new rate. */
@@ -168,6 +299,37 @@ esp_err_t cfg_set_rate(uint32_t hz);
 /* 16 or 24. A change restarts the Sendspin client; the Bluetooth stream
  * restarts without renegotiation. */
 esp_err_t cfg_set_bits(uint32_t bits);
+/* Applies to a running LDAC stream without a reconnect. */
+esp_err_t cfg_set_ldac_q(cfg_ldac_q_t q);
+/* Applies at once in an image with the coexistence policy. */
+esp_err_t cfg_set_coex_stock(bool stock);
+/* A change of either renews the offer to Sendspin (a client restart when the
+ * list changes) and the LDAC endpoint at the next Bluetooth disconnect. */
+esp_err_t cfg_set_rate_max(cfg_rate_max_t m);
+esp_err_t cfg_set_rate_mode(cfg_rate_mode_t m);
+/* 0 (the build's default) or 1..65535. A change moves a running listener
+ * to the new port and drops its client. */
+esp_err_t cfg_set_netcon_port(uint32_t port);
+/* 0 (any) or 1..13; the station reconnects under the new rule. */
+esp_err_t cfg_set_wifi_ch(uint32_t ch);
+esp_err_t cfg_set_serial(uint32_t v);
+esp_err_t cfg_set_netcon(uint32_t v);
+/* 0 (the build's default) or 1..65535; applied by the trigger's listener
+ * when it next opens its port. */
+esp_err_t cfg_set_ota_port(uint32_t port);
+esp_err_t cfg_set_ap_on(bool on);
+/* "" or NULL: open; otherwise cfg_ap_key_valid(). */
+esp_err_t cfg_set_ap_key(const char *key);
+/* 0 (auto) or CFG_AAC_BR_MIN_KBPS..CFG_AAC_BR_MAX_KBPS. */
+esp_err_t cfg_set_aac_br_kbps(uint32_t kbps);
+/* Packed with CFG_SBC_PACK(): mode 0..CFG_SBC_MODE_MAX, bitpool limit 0 or
+ * CFG_SBC_BP_MIN..CFG_SBC_BP_MAX. */
+esp_err_t cfg_set_sbc(uint32_t packed);
+/* "MODE,ALLOC,BP" of a packed value, e.g. "dual,loudness,45". */
+const char *cfg_sbc_text(uint32_t packed, char *out, size_t len);
+/* Parses comma- or space-separated words (joint|stereo|dual, loudness|snr,
+ * auto|2..53) over base: words not given keep base's value. */
+bool cfg_sbc_parse(const char *text, uint32_t base, uint32_t *out);
 
 /* Erases the namespace, reverts every value to its default, notifies
  * CFG_KEY_ALL. */
@@ -176,10 +338,15 @@ esp_err_t cfg_factory_reset(void);
 /* --- Text interface used by the console ---------------------------------
  * Keys: wifi_ssid wifi_password name speaker_addr speaker_name codec delay
  * ring volume transport sendspin_buf sendspin_guest bt_afh bt_role rate bits
- * (read-only: hostname). */
+ * ldac_q coex rate_max rate_mode netcon_port ota_port ap ap_key aac_br sbc wifi_ch serial netcon (read-only: hostname). */
 
 /* Space-separated list of the keys above, for help texts. */
 const char *cfg_key_list(void);
+
+/* What a failed store is, for a message: "no memory" when the store found
+ * none (ESP_ERR_NO_MEM: nothing is wrong with the flash, and a later try
+ * may succeed), "storage error" for any other failure. */
+const char *cfg_store_fail_text(esp_err_t err);
 
 /*
  * Sets one key from its text form. Empty values clear (wifi_ssid,
@@ -198,6 +365,23 @@ esp_err_t cfg_get_by_key(const char *key, char *out, size_t outlen);
 
 /* All keys, "key=value" separated by single spaces, on one line. */
 void cfg_format_all(char *out, size_t outlen);
+
+/* --- Settings the page may change -----------------------------------------
+ * From the same rows as the text interface; none of these reads or writes
+ * the store. */
+
+/* The key's own name when the page may change it, else NULL; *free_text:
+ * the value is free text (it may hold any character the setting allows). */
+const char *cfg_web_key(const char *key, bool *free_text);
+
+/* Checks value as cfg_set_by_key would, without storing it, and writes its
+ * canonical spelling into out. False when the key is unknown, the value is
+ * refused, or the canonical text does not fit into cap bytes. */
+bool cfg_canon_by_key(const char *key, const char *value, char *out, size_t cap);
+
+/* The i-th word a key with a fixed set of words accepts, in value order;
+ * NULL past the last one or for a key without words. */
+const char *cfg_choice_by_key(const char *key, unsigned i);
 
 #ifdef __cplusplus
 }

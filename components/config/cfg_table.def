@@ -1,0 +1,133 @@
+/*
+ * The settings, one row per key of the text interface; see cfg_table.h.
+ * Included by cfg_table.h (the row index), cfg_table.c (the rows) and
+ * cfg_settings.c (the key list), each with its own CFG_ROW / CFG_ROW_RO.
+ * The order is the order of "get" and of the key list. CFG_ROW_RO: a
+ * derived value, not settable and not listed.
+ *
+ * CFG_ROW(index, text name, designated initializers of cfg_desc_t)
+ */
+
+CFG_ROW(K_SSID, "wifi_ssid", .type = CFG_T_CUSTOM, .notify = CFG_KEY_WIFI,
+        .custom = &cfg_custom_ssid,
+        .reason = "SSID must be 1..32 bytes without control characters")
+CFG_ROW(K_PASS, "wifi_password", .type = CFG_T_SECRET, .nvs = CFG_NVS_KEY_PASS, .notify = CFG_KEY_WIFI,
+        .custom = &cfg_custom_password,
+        .reason = "password must be empty, 8..63 printable ASCII characters or 64 hex digits")
+CFG_ROW(K_NAME, "name", .type = CFG_T_STR, .flags = CFG_F_WEB, .nvs = CFG_NVS_KEY_NAME,
+        .notify = CFG_KEY_PLAYER_NAME, .off = offsetof(cache_t, name), .len = CFG_PLAYER_NAME_MAX,
+        .str_valid = cfg_player_name_valid, .set_str = cfg_set_player_name, .custom = &cfg_custom_name,
+        .reason = "name must be 1..63 bytes, no control characters, no leading/trailing space")
+CFG_ROW_RO(K_HOSTNAME, "hostname", .type = CFG_T_CUSTOM, .flags = CFG_F_READONLY,
+           .custom = &cfg_custom_hostname,
+           .reason = "hostname is derived from name and cannot be set")
+CFG_ROW(K_SPK_ADDR, "speaker_addr", .type = CFG_T_CUSTOM, .notify = CFG_KEY_SPEAKER,
+        .custom = &cfg_custom_speaker_addr,
+        .reason = "speaker_addr must look like aa:bb:cc:dd:ee:ff")
+CFG_ROW(K_SPK_NAME, "speaker_name", .type = CFG_T_STR, .nvs = CFG_NVS_KEY_SPK_NAME, .notify = CFG_KEY_SPEAKER,
+        .off = offsetof(cache_t, spk_name), .len = CFG_SPEAKER_NAME_MAX,
+        .str_valid = cfg_speaker_name_valid, .set_str = cfg_set_speaker_name,
+        .reason = "speaker_name must be at most 248 bytes without control characters")
+CFG_ROW(K_CODEC, "codec", .type = CFG_T_ENUM, .flags = CFG_F_WEB, .nvs = CFG_NVS_KEY_CODEC,
+        .notify = CFG_KEY_CODEC, .off = offsetof(cache_t, codec),
+        .dflt = CFG_CODEC_AUTO, .min = CFG_CODEC_AUTO, .max = CFG_CODEC_MAX,
+        .name = codec_text, .parse = codec_parse,
+        .reason = "codec must be auto, ldac, aac, aptxhd, aptx or sbc")
+CFG_ROW(K_DELAY, "delay", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_DELAY, .notify = CFG_KEY_OUTPUT_DELAY,
+        .off = offsetof(cache_t, delay_ms),
+        .dflt = CFG_DEFAULT_OUTPUT_DELAY_MS, .min = CFG_OUTPUT_DELAY_MIN_MS, .max = CFG_OUTPUT_DELAY_MAX_MS,
+        .reason = "delay must be an integer 0..5000 (ms)")
+CFG_ROW(K_RING, "ring", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_RING, .notify = CFG_KEY_RING,
+        .off = offsetof(cache_t, ring_ms),
+        .dflt = CFG_DEFAULT_RING_MS, .min = CFG_RING_MIN_MS, .max = CFG_RING_MAX_MS,
+        .reason = "ring must be an integer 50..2000 (ms)")
+CFG_ROW(K_VOLUME, "volume", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_VOLUME, .notify = CFG_KEY_VOLUME,
+        .off = offsetof(cache_t, volume),
+        .dflt = CFG_DEFAULT_VOLUME, .min = 0, .max = CFG_VOLUME_MAX,
+        .reason = "volume must be an integer 0..100")
+CFG_ROW(K_TRANSPORT, "transport", .type = CFG_T_ENUM, .nvs = CFG_NVS_KEY_TRANSPORT, .notify = CFG_KEY_TRANSPORT,
+        .off = offsetof(cache_t, transport),
+        .dflt = CFG_TRANSPORT_AUTO, .min = CFG_TRANSPORT_AUTO, .max = CFG_TRANSPORT_PCM,
+        .name = transport_text, .parse = transport_parse,
+        .reason = "transport must be auto, flac or pcm")
+CFG_ROW(K_SS_BUF, "sendspin_buf", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_SS_BUF, .notify = CFG_KEY_SENDSPIN_BUF,
+        .off = offsetof(cache_t, sendspin_buf_kb),
+        .dflt = 0, .min = 0, .max = CFG_SENDSPIN_BUF_MAX_KB, .valid = sendspin_buf_valid,
+        .reason = "sendspin_buf must be 0 (automatic) or an integer 16..4096 (KiB)")
+CFG_ROW(K_SS_GUEST, "sendspin_guest", .type = CFG_T_BOOL, .nvs = CFG_NVS_KEY_SS_GUEST,
+        .notify = CFG_KEY_SENDSPIN_GUEST, .off = offsetof(cache_t, sendspin_guest),
+        .dflt = 0, .min = 0, .max = 1, .name = on_off_text, .parse = on_off_parse,
+        .reason = "sendspin_guest must be on or off")
+CFG_ROW(K_BT_AFH, "bt_afh", .type = CFG_T_BOOL, .nvs = CFG_NVS_KEY_BT_AFH, .notify = CFG_KEY_BT_AFH,
+        .off = offsetof(cache_t, bt_afh_auto),
+        .dflt = 1, .min = 0, .max = 1, .name = afh_text, .parse = afh_parse,
+        .reason = "bt_afh must be auto or off")
+CFG_ROW(K_BT_ROLE, "bt_role", .type = CFG_T_CUSTOM, .notify = CFG_KEY_BT_ROLE,
+        .custom = &cfg_custom_bt_role,
+        .reason = "bt_role must be master, ask or any")
+CFG_ROW(K_RATE, "rate", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_RATE, .notify = CFG_KEY_RATE,
+        .off = offsetof(cache_t, rate),
+        .dflt = CFG_DEFAULT_RATE, .min = CFG_RATE_44K, .max = CFG_RATE_48K, .valid = rate_valid,
+        .reason = "rate must be 44100 or 48000")
+CFG_ROW(K_BITS, "bits", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_BITS, .notify = CFG_KEY_BITS,
+        .off = offsetof(cache_t, bits),
+        .dflt = CFG_DEFAULT_BITS, .min = 16, .max = 24, .valid = bits_valid,
+        .reason = "bits must be 16 or 24")
+CFG_ROW(K_LDAC_Q, "ldac_q", .type = CFG_T_ENUM, .flags = CFG_F_WEB, .nvs = CFG_NVS_KEY_LDAC_Q,
+        .notify = CFG_KEY_LDAC_Q, .off = offsetof(cache_t, ldac_q),
+        .dflt = CFG_DEFAULT_LDAC_Q, .min = CFG_LDAC_Q_AUTO, .max = CFG_LDAC_Q_MAX,
+        .name = ldac_q_text, .parse = ldac_q_parse,
+        .reason = "ldac_q must be auto, hq, sq or mq")
+CFG_ROW(K_COEX, "coex", .type = CFG_T_BOOL, .nvs = CFG_NVS_KEY_COEX, .notify = CFG_KEY_COEX,
+        .off = offsetof(cache_t, coex_stock),
+        .dflt = 0, .min = 0, .max = 1, .name = coex_text, .parse = coex_parse,
+        .reason = "coex must be auto or stock")
+CFG_ROW(K_RATE_MAX, "rate_max", .type = CFG_T_ENUM, .flags = CFG_F_WEB, .nvs = CFG_NVS_KEY_RATE_MAX,
+        .notify = CFG_KEY_RATE_MAX, .off = offsetof(cache_t, rate_max),
+        .dflt = CFG_DEFAULT_RATE_MAX, .min = 0, .max = CFG_RATE_MAX_MAX,
+        .name = rate_max_text, .parse = rate_max_parse,
+        .reason = "rate_max must be 48000, 96000 or auto")
+CFG_ROW(K_RATE_MODE, "rate_mode", .type = CFG_T_ENUM, .nvs = CFG_NVS_KEY_RATE_MODE, .notify = CFG_KEY_RATE_MODE,
+        .off = offsetof(cache_t, rate_mode),
+        .dflt = CFG_DEFAULT_RATE_MODE, .min = 0, .max = CFG_RATE_MODE_MAX,
+        .name = rate_mode_text, .parse = rate_mode_parse,
+        .reason = "rate_mode must be fixed or follow")
+CFG_ROW(K_NETCON_PORT, "netcon_port", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_NETCON_PORT,
+        .notify = CFG_KEY_NETCON_PORT, .off = offsetof(cache_t, netcon_port),
+        .dflt = 0, .min = 0, .max = CFG_NETCON_PORT_MAX,
+        .reason = "netcon_port must be 0 (the build's default) or an integer 1..65535")
+CFG_ROW(K_OTA_PORT, "ota_port", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_OTA_PORT, .notify = CFG_KEY_OTA_PORT,
+        .off = offsetof(cache_t, ota_port),
+        .dflt = 0, .min = 0, .max = CFG_OTA_PORT_MAX,
+        .reason = "ota_port must be 0 (the build's default) or an integer 1..65535")
+CFG_ROW(K_AP, "ap", .type = CFG_T_BOOL, .flags = CFG_F_ERASE_OFF, .nvs = CFG_NVS_KEY_AP, .notify = CFG_KEY_AP,
+        .off = offsetof(cache_t, ap_on),
+        .dflt = 0, .min = 0, .max = 1, .name = ap_text, .parse = ap_parse,
+        .reason = "ap must be auto (up only while no network is usable) or on (always)")
+CFG_ROW(K_AP_KEY, "ap_key", .type = CFG_T_SECRET, .nvs = CFG_NVS_KEY_AP_KEY, .notify = CFG_KEY_AP,
+        .str_valid = cfg_ap_key_valid, .set_str = cfg_set_ap_key, .custom = &cfg_custom_ap_key,
+        .reason = "ap_key must be empty (open access point) or 8..63 printable ASCII characters")
+CFG_ROW(K_AAC_BR, "aac_br", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_AAC_BR, .notify = CFG_KEY_AAC_BR,
+        .off = offsetof(cache_t, aac_br_kbps),
+        .dflt = 0, .min = 0, .max = CFG_AAC_BR_MAX_KBPS, .valid = aac_br_valid,
+        .name = aac_br_text, .parse = aac_br_parse,
+        .reason = "aac_br must be auto or an integer 96..320 (kbit/s)")
+CFG_ROW(K_SBC, "sbc", .type = CFG_T_U32, .nvs = CFG_NVS_KEY_SBC, .notify = CFG_KEY_SBC,
+        .off = offsetof(cache_t, sbc),
+        .dflt = 0, .min = 0, .max = 0xFFFFu, .valid = sbc_valid,
+        .name = sbc_text, .parse = sbc_parse,
+        .reason = "sbc must be MODE[,ALLOC][,BP]: joint|stereo|dual, loudness|snr, auto|2..53")
+CFG_ROW(K_WIFI_CH, "wifi_ch", .type = CFG_T_U32, .flags = CFG_F_WEB, .nvs = CFG_NVS_KEY_WIFI_CH,
+        .notify = CFG_KEY_WIFI_CH, .off = offsetof(cache_t, wifi_ch),
+        .dflt = 0, .min = 0, .max = CFG_WIFI_CH_MAX,
+        .reason = "wifi_ch must be 0 (any channel) or a channel 1..13")
+CFG_ROW(K_SERIAL, "serial", .type = CFG_T_ENUM, .nvs = CFG_NVS_KEY_SERIAL, .notify = CFG_KEY_SERIAL,
+        .off = offsetof(cache_t, serial),
+        .dflt = CFG_CONSOLE_DEFAULT, .min = CFG_CONSOLE_OFF, .max = CFG_CONSOLE_DEFAULT,
+        .name = console_text, .parse = console_parse,
+        .reason = "serial and netcon must be on, off or default (\"\"); they take effect at the next start")
+CFG_ROW(K_NETCON, "netcon", .type = CFG_T_ENUM, .nvs = CFG_NVS_KEY_NETCON, .notify = CFG_KEY_NETCON,
+        .off = offsetof(cache_t, netcon),
+        .dflt = CFG_CONSOLE_DEFAULT, .min = CFG_CONSOLE_OFF, .max = CFG_CONSOLE_DEFAULT,
+        .name = console_text, .parse = console_parse,
+        .reason = "serial and netcon must be on, off or default (\"\"); they take effect at the next start")

@@ -29,6 +29,10 @@
  *   the coexistence scheduler needs Wi-Fi to sleep outside its time slice;
  *   see wifi_set_high_performance().
  * - Registers a status provider ("wifi=..." fields) and a settings listener.
+ * - Optional soft-AP next to the station (wifi_start_ap), only in images
+ *   built with CONFIG_BRIDGE_SETUP_AP (the default of the application and
+ *   of the recovery image); when it runs, and on which rule, is decided by
+ *   cfg_ap.h.
  *
  * Events are delivered on the default event loop task.
  */
@@ -39,10 +43,28 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/*
+ * Moving to another network as a trial (cfg_wifi_trial.h): the station
+ * tries ssid/password, held in RAM only; they are stored when the network
+ * gives an address within the bound, otherwise the station returns to the
+ * stored network. kick is called from any task when an action is due and
+ * must make a task with an internal stack call wifi_trial_run() soon (the
+ * store writes NVS); set it before the first trial. wifi_trial_start():
+ * ESP_ERR_INVALID_ARG for credentials the settings refuse,
+ * ESP_ERR_INVALID_STATE while a trial runs or before wifi_start_sta().
+ * wifi_trial_get() never holds a password.
+ */
+#include "cfg_wifi_trial.h"
+void      wifi_trial_set_kick(void (*kick)(void));
+esp_err_t wifi_trial_start(const char *ssid, const char *password);
+void      wifi_trial_run(void);
+void      wifi_trial_get(cfg_wifi_trial_t *out);
 
 /* Brings the station up. Requires cfg_init() and the default event loop.
  * Call once; a second call returns ESP_ERR_INVALID_STATE. */
@@ -84,6 +106,48 @@ typedef struct {
 
 /* Snapshot for status lines; reads RSSI from the driver when associated. */
 void wifi_get_link_info(wifi_link_info_t *out);
+/* The station's configured and address flags only: no driver or interface
+ * query, for callers that must not wait (a timer callback). */
+void wifi_get_link_flags(bool *configured, bool *ready);
+
+#if CONFIG_BRIDGE_SETUP_AP
+/*
+ * Soft-AP next to the station (WIFI_MODE_APSTA): WPA2-PSK, or open with an
+ * empty password, channel 1 while
+ * the station is not associated (the driver moves it to the station's
+ * channel otherwise), at most WIFI_AP_MAX_CLIENTS clients, address
+ * 192.168.4.1 with the DHCP server of the default AP interface
+ * (CONFIG_LWIP_DHCPS).
+ *
+ * While the AP runs the station keeps trying the stored network, but only
+ * every WIFI_AP_STA_RETRY_MS and only while no client is associated with
+ * the AP: a connection attempt scans every channel, and an AP client loses
+ * its link while the radio is away from the AP's channel.
+ *
+ * ssid: 1..32 bytes; password: empty (open) or 8..63 printable characters
+ * (WPA2 passphrase). Requires wifi_start_sta(). Calling it again while the AP
+ * runs applies the new configuration. ESP_ERR_INVALID_ARG for a bad SSID
+ * or password, ESP_ERR_INVALID_STATE before wifi_start_sta().
+ */
+#define WIFI_AP_MAX_CLIENTS   2
+#define WIFI_AP_CHANNEL       1
+#define WIFI_AP_STA_RETRY_MS  120000
+esp_err_t wifi_start_ap(const char *ssid, const char *password);
+
+/* Stops the AP (back to WIFI_MODE_STA); station retries return to their
+ * normal back-off. ESP_OK when the AP was not running. */
+esp_err_t wifi_stop_ap(void);
+
+typedef struct {
+    bool on;               /* the AP is running */
+    uint8_t clients;       /* associated clients */
+    uint32_t ip;           /* address of the AP interface, network byte order */
+} wifi_ap_info_t;
+
+void wifi_get_ap_info(wifi_ap_info_t *out);
+/* The access point's on flag and client count only: no interface query. */
+void wifi_get_ap_flags(bool *on, unsigned *clients);
+#endif /* CONFIG_BRIDGE_SETUP_AP */
 
 #ifdef __cplusplus
 }

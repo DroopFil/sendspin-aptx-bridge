@@ -7,49 +7,13 @@
 #include <string.h>
 #include <strings.h>
 
+#include "cfg_nvs_keys.h"
 #include "cfg_port.h"
+#include "cfg_table.h"
 
 static const char *TAG = "cfg";
 
-/* NVS keys (at most 15 characters). */
-#define NVS_SSID      "wifi_ssid"
-#define NVS_PASS      "wifi_pass"
-#define NVS_NAME      "name"
-#define NVS_SPK_ADDR  "spk_addr"
-#define NVS_SPK_NAME  "spk_name"
-#define NVS_CODEC     "codec"
-#define NVS_DELAY     "delay_ms"
-#define NVS_RING      "ring_ms"
-#define NVS_VOLUME    "volume"
-#define NVS_TRANSPORT "transport"
-#define NVS_SS_BUF    "ss_buf_kb"
-#define NVS_SS_GUEST  "ss_guest"
-#define NVS_BT_AFH    "bt_afh"
-#define NVS_BT_MASTER "bt_master"
-#define NVS_RATE      "rate_hz"
-#define NVS_BITS      "bits"
-
-typedef struct {
-    char ssid[CFG_SSID_MAX];
-    char password[CFG_PASSWORD_MAX];
-    char name[CFG_PLAYER_NAME_MAX];
-    bool name_is_default;
-    char default_name[CFG_PLAYER_NAME_MAX];
-    bool spk_addr_set;
-    uint8_t spk_addr[6];
-    char spk_name[CFG_SPEAKER_NAME_MAX];
-    cfg_codec_t codec;
-    uint32_t delay_ms;
-    uint32_t ring_ms;
-    uint32_t volume;
-    cfg_transport_t transport;
-    uint32_t sendspin_buf_kb;
-    bool sendspin_guest;
-    bool bt_afh_auto;
-    bool bt_master;
-    uint32_t rate;
-    uint32_t bits;
-} cache_t;
+/* NVS keys: cfg_nvs_keys.h (shared with the recovery image). */
 
 typedef struct {
     cfg_change_cb_t cb;
@@ -64,6 +28,33 @@ static listener_t s_listeners[CFG_MAX_LISTENERS];
 
 /* ------------------------------------------------------------------------ */
 
+static bool is_scalar(const cfg_desc_t *d)
+{
+    return d->type == CFG_T_U32 || d->type == CFG_T_BOOL || d->type == CFG_T_ENUM;
+}
+
+/* The cache field of a scalar row: a bool for BOOL, 4 bytes otherwise. */
+static uint32_t field_get(const cache_t *c, const cfg_desc_t *d)
+{
+    const uint8_t *f = (const uint8_t *)c + d->off;
+    if (d->type == CFG_T_BOOL) {
+        return *(const bool *)f ? 1u : 0u;
+    }
+    uint32_t v;
+    memcpy(&v, f, sizeof(v));
+    return v;
+}
+
+static void field_put(cache_t *c, const cfg_desc_t *d, uint32_t v)
+{
+    uint8_t *f = (uint8_t *)c + d->off;
+    if (d->type == CFG_T_BOOL) {
+        *(bool *)f = v != 0;
+    } else {
+        memcpy(f, &v, sizeof(v));
+    }
+}
+
 static void set_defaults(cache_t *c)
 {
     memset(c, 0, sizeof(*c));
@@ -72,32 +63,13 @@ static void set_defaults(cache_t *c)
     cfg_default_player_name(mac, c->default_name);
     strcpy(c->name, c->default_name);
     c->name_is_default = true;
-    c->codec = CFG_CODEC_AUTO;
-    c->delay_ms = CFG_DEFAULT_OUTPUT_DELAY_MS;
-    c->ring_ms = CFG_DEFAULT_RING_MS;
-    c->volume = CFG_DEFAULT_VOLUME;
-    c->transport = CFG_TRANSPORT_AUTO;
-    c->sendspin_buf_kb = 0;
-    c->sendspin_guest = false;
-    c->bt_afh_auto = true;
+    for (int k = 0; k < K_COUNT; ++k) {
+        const cfg_desc_t *d = &cfg_desc[k];
+        if (is_scalar(d)) {
+            field_put(c, d, d->dflt);
+        }
+    }
     c->bt_master = true;
-    c->rate = CFG_DEFAULT_RATE;
-    c->bits = CFG_DEFAULT_BITS;
-}
-
-static bool rate_valid(uint32_t hz)
-{
-    return hz == CFG_RATE_44K || hz == CFG_RATE_48K;
-}
-
-static bool bits_valid(uint32_t bits)
-{
-    return bits == 16 || bits == 24;
-}
-
-static bool sendspin_buf_valid(uint32_t kb)
-{
-    return kb == 0 || (kb >= CFG_SENDSPIN_BUF_MIN_KB && kb <= CFG_SENDSPIN_BUF_MAX_KB);
 }
 
 static void warn_bad(const char *key, esp_err_t err)
@@ -128,18 +100,19 @@ static bool load_str(const char *key, char *buf, size_t len, bool (*valid)(const
     return true;
 }
 
-static void load_u32(const char *key, uint32_t min, uint32_t max, uint32_t *field)
+/* A scalar row's stored value into the cache, when it is there and valid. */
+static void load_scalar(cache_t *c, const cfg_desc_t *d)
 {
     uint32_t v;
-    esp_err_t err = cfg_port_get_u32(key, &v);
+    esp_err_t err = cfg_port_get_u32(d->nvs, &v);
     if (err == ESP_ERR_NOT_FOUND) {
         return;
     }
-    if (err != ESP_OK || v < min || v > max) {
-        warn_bad(key, err);
+    if (err != ESP_OK || v < d->min || v > d->max || (d->valid != NULL && !d->valid(v))) {
+        warn_bad(d->nvs, err);
         return;
     }
-    *field = v;
+    field_put(c, d, v);
 }
 
 static bool ssid_or_empty_valid(const char *s)
@@ -147,73 +120,68 @@ static bool ssid_or_empty_valid(const char *s)
     return s[0] == '\0' || cfg_ssid_valid(s);
 }
 
-static void load_all(cache_t *c)
+static void load_wifi(cache_t *c)
 {
     char ssid[CFG_SSID_MAX] = "";
     char pass[CFG_PASSWORD_MAX] = "";
-    if (load_str(NVS_SSID, ssid, sizeof(ssid), ssid_or_empty_valid)) {
-        load_str(NVS_PASS, pass, sizeof(pass), cfg_password_valid);
+    if (load_str(CFG_NVS_KEY_SSID, ssid, sizeof(ssid), ssid_or_empty_valid)) {
+        load_str(CFG_NVS_KEY_PASS, pass, sizeof(pass), cfg_password_valid);
         strcpy(c->ssid, ssid);
         strcpy(c->password, pass);
     }
+}
 
-    if (load_str(NVS_NAME, c->name, sizeof(c->name), cfg_player_name_valid)) {
+static void load_name(cache_t *c)
+{
+    if (load_str(CFG_NVS_KEY_NAME, c->name, sizeof(c->name), cfg_player_name_valid)) {
         c->name_is_default = false;
     }
+}
 
+static void load_speaker_addr(cache_t *c)
+{
     uint8_t addr[6];
-    esp_err_t err = cfg_port_get_blob(NVS_SPK_ADDR, addr, sizeof(addr));
+    esp_err_t err = cfg_port_get_blob(CFG_NVS_KEY_SPK_ADDR, addr, sizeof(addr));
     if (err == ESP_OK) {
         char txt[CFG_BDADDR_STR_LEN];
         if (cfg_bdaddr_parse(cfg_bdaddr_format(addr, txt), c->spk_addr)) {
             c->spk_addr_set = true;
         } else {
-            warn_bad(NVS_SPK_ADDR, ESP_OK);
+            warn_bad(CFG_NVS_KEY_SPK_ADDR, ESP_OK);
         }
     } else if (err != ESP_ERR_NOT_FOUND) {
-        warn_bad(NVS_SPK_ADDR, err);
+        warn_bad(CFG_NVS_KEY_SPK_ADDR, err);
     }
-    load_str(NVS_SPK_NAME, c->spk_name, sizeof(c->spk_name), cfg_speaker_name_valid);
+}
 
-    uint32_t codec = CFG_CODEC_AUTO;
-    load_u32(NVS_CODEC, CFG_CODEC_AUTO, CFG_CODEC_MAX, &codec);
-    c->codec = (cfg_codec_t)codec;
-    load_u32(NVS_DELAY, CFG_OUTPUT_DELAY_MIN_MS, CFG_OUTPUT_DELAY_MAX_MS, &c->delay_ms);
-    load_u32(NVS_RING, CFG_RING_MIN_MS, CFG_RING_MAX_MS, &c->ring_ms);
-    load_u32(NVS_VOLUME, 0, CFG_VOLUME_MAX, &c->volume);
+static void load_bt_role(cache_t *c)
+{
+    static const cfg_desc_t master = { .nvs = CFG_NVS_KEY_BT_MASTER, .type = CFG_T_BOOL,
+                                       .off = offsetof(cache_t, bt_master), .max = 1 };
+    static const cfg_desc_t ask = { .nvs = CFG_NVS_KEY_BT_ASK, .type = CFG_T_BOOL,
+                                    .off = offsetof(cache_t, bt_ask), .max = 1 };
+    load_scalar(c, &master);
+    load_scalar(c, &ask);
+    c->bt_ask = c->bt_master && c->bt_ask;
+}
 
-    uint32_t transport = CFG_TRANSPORT_AUTO;
-    load_u32(NVS_TRANSPORT, CFG_TRANSPORT_AUTO, CFG_TRANSPORT_PCM, &transport);
-    c->transport = (cfg_transport_t)transport;
-    uint32_t kb = 0;
-    load_u32(NVS_SS_BUF, 0, CFG_SENDSPIN_BUF_MAX_KB, &kb);
-    if (sendspin_buf_valid(kb)) {
-        c->sendspin_buf_kb = kb;
-    } else {
-        warn_bad(NVS_SS_BUF, ESP_OK);
-    }
-    uint32_t guest = 0;
-    load_u32(NVS_SS_GUEST, 0, 1, &guest);
-    c->sendspin_guest = guest != 0;
-    uint32_t afh = 1;
-    load_u32(NVS_BT_AFH, 0, 1, &afh);
-    c->bt_afh_auto = afh != 0;
-    uint32_t master = 1;
-    load_u32(NVS_BT_MASTER, 0, 1, &master);
-    c->bt_master = master != 0;
-    uint32_t rate = c->rate;
-    load_u32(NVS_RATE, CFG_RATE_44K, CFG_RATE_48K, &rate);
-    if (rate_valid(rate)) {
-        c->rate = rate;
-    } else {
-        warn_bad(NVS_RATE, ESP_OK);
-    }
-    uint32_t bits = c->bits;
-    load_u32(NVS_BITS, 16, 24, &bits);
-    if (bits_valid(bits)) {
-        c->bits = bits;
-    } else {
-        warn_bad(NVS_BITS, ESP_OK);
+static void load_ap_key(cache_t *c)
+{
+    load_str(CFG_NVS_KEY_AP_KEY, c->ap_key, sizeof(c->ap_key), cfg_ap_key_valid);
+}
+
+
+static void load_all(cache_t *c)
+{
+    for (int k = 0; k < K_COUNT; ++k) {
+        const cfg_desc_t *d = &cfg_desc[k];
+        if (d->custom != NULL && d->custom->load != NULL) {
+            d->custom->load(c);
+        } else if (d->type == CFG_T_STR) {
+            load_str(d->nvs, (char *)c + d->off, d->len, d->str_valid);
+        } else if (is_scalar(d)) {
+            load_scalar(c, d);
+        }
     }
 }
 
@@ -400,6 +368,24 @@ bool cfg_get_bt_master(void)
     return get_bool(&s_c.bt_master);
 }
 
+const char *cfg_bt_role_name(cfg_bt_role_t role)
+{
+    switch (role) {
+    case CFG_BT_ROLE_MASTER: return "master";
+    case CFG_BT_ROLE_ASK: return "ask";
+    case CFG_BT_ROLE_ANY: return "any";
+    }
+    return "?";
+}
+
+cfg_bt_role_t cfg_get_bt_role(void)
+{
+    cfg_port_lock();
+    cfg_bt_role_t r = !s_c.bt_master ? CFG_BT_ROLE_ANY : s_c.bt_ask ? CFG_BT_ROLE_ASK : CFG_BT_ROLE_MASTER;
+    cfg_port_unlock();
+    return r;
+}
+
 uint32_t cfg_get_rate(void)
 {
     return get_u32(&s_c.rate);
@@ -410,9 +396,68 @@ uint32_t cfg_get_bits(void)
     return get_u32(&s_c.bits);
 }
 
+cfg_rate_max_t cfg_get_rate_max(void)
+{
+    return (cfg_rate_max_t)get_u32(&s_c.rate_max);
+}
+
+cfg_rate_mode_t cfg_get_rate_mode(void)
+{
+    return (cfg_rate_mode_t)get_u32(&s_c.rate_mode);
+}
+
+uint32_t cfg_get_netcon_port(void)
+{
+    return get_u32(&s_c.netcon_port);
+}
+
+uint32_t cfg_get_ota_port(void)
+{
+    return get_u32(&s_c.ota_port);
+}
+
+uint32_t cfg_get_wifi_ch(void)
+{
+    return get_u32(&s_c.wifi_ch);
+}
+
+uint32_t cfg_get_serial(void)
+{
+    return get_u32(&s_c.serial);
+}
+
+uint32_t cfg_get_netcon(void)
+{
+    return get_u32(&s_c.netcon);
+}
+
+uint32_t cfg_get_aac_br_kbps(void)
+{
+    return get_u32(&s_c.aac_br_kbps);
+}
+
+uint32_t cfg_get_sbc(void)
+{
+    return get_u32(&s_c.sbc);
+}
+
+cfg_ldac_q_t cfg_get_ldac_q(void)
+{
+    cfg_port_lock();
+    cfg_ldac_q_t q = s_c.ldac_q;
+    cfg_port_unlock();
+    return q;
+}
+
+bool cfg_get_coex_stock(void)
+{
+    return get_bool(&s_c.coex_stock);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Setters. Pattern: validate, lock, compare, write + commit, update cache,
- * unlock, notify. */
+ * unlock, notify. The scalar settings share set_scalar(), driven by their
+ * row; the strings and the coupled values have their own. */
 
 static esp_err_t ready(void)
 {
@@ -422,6 +467,91 @@ static esp_err_t ready(void)
 static esp_err_t put_str(const char *key, const char *val)
 {
     return val[0] ? cfg_port_set_str(key, val) : cfg_port_erase_key(key);
+}
+
+/* Validates by the row, stores and notifies. An ERASE_OFF row erases its
+ * key for 0. */
+static esp_err_t set_scalar(const cfg_desc_t *d, uint32_t v)
+{
+    if (v < d->min || v > d->max || (d->valid != NULL && !d->valid(v))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = ready();
+    if (err != ESP_OK) {
+        return err;
+    }
+    cfg_port_lock();
+    if (field_get(&s_c, d) == v) {
+        cfg_port_unlock();
+        return ESP_OK;
+    }
+    err = (d->flags & CFG_F_ERASE_OFF) && v == 0 ? cfg_port_erase_key(d->nvs) : cfg_port_set_u32(d->nvs, v);
+    if (err == ESP_OK) {
+        err = cfg_port_commit();
+    }
+    if (err == ESP_OK) {
+        field_put(&s_c, d, v);
+    }
+    cfg_port_unlock();
+    if (err == ESP_OK) {
+        notify((cfg_key_t)d->notify);
+    }
+    return err;
+}
+
+bool cfg_get_ap_on(void)
+{
+    cfg_port_lock();
+    bool on = s_c.ap_on;
+    cfg_port_unlock();
+    return on;
+}
+
+bool cfg_get_ap_key(char key[CFG_AP_KEY_MAX])
+{
+    cfg_port_lock();
+    bool set = s_c.ap_key[0] != '\0';
+    if (key) {
+        strcpy(key, s_c.ap_key);
+    }
+    cfg_port_unlock();
+    return set;
+}
+
+esp_err_t cfg_set_ap_on(bool on)
+{
+    return set_scalar(&cfg_desc[K_AP], on ? 1 : 0);
+}
+
+esp_err_t cfg_set_ap_key(const char *key)
+{
+    if (key == NULL) {
+        key = "";
+    }
+    if (!cfg_ap_key_valid(key)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = ready();
+    if (err != ESP_OK) {
+        return err;
+    }
+    cfg_port_lock();
+    if (strcmp(s_c.ap_key, key) == 0) {
+        cfg_port_unlock();
+        return ESP_OK;
+    }
+    err = put_str(CFG_NVS_KEY_AP_KEY, key);
+    if (err == ESP_OK) {
+        err = cfg_port_commit();
+    }
+    if (err == ESP_OK) {
+        strcpy(s_c.ap_key, key);
+    }
+    cfg_port_unlock();
+    if (err == ESP_OK) {
+        notify(CFG_KEY_AP);
+    }
+    return err;
 }
 
 esp_err_t cfg_set_wifi(const char *ssid, const char *password)
@@ -441,9 +571,9 @@ esp_err_t cfg_set_wifi(const char *ssid, const char *password)
         cfg_port_unlock();
         return ESP_OK;
     }
-    err = cfg_port_set_str(NVS_SSID, ssid);
+    err = cfg_port_set_str(CFG_NVS_KEY_SSID, ssid);
     if (err == ESP_OK) {
-        err = put_str(NVS_PASS, password);
+        err = put_str(CFG_NVS_KEY_PASS, password);
     }
     if (err == ESP_OK) {
         err = cfg_port_commit();
@@ -470,9 +600,9 @@ esp_err_t cfg_clear_wifi(void)
         cfg_port_unlock();
         return ESP_OK;
     }
-    err = cfg_port_erase_key(NVS_SSID);
+    err = cfg_port_erase_key(CFG_NVS_KEY_SSID);
     if (err == ESP_OK) {
-        err = cfg_port_erase_key(NVS_PASS);
+        err = cfg_port_erase_key(CFG_NVS_KEY_PASS);
     }
     if (err == ESP_OK) {
         err = cfg_port_commit();
@@ -503,7 +633,7 @@ esp_err_t cfg_set_player_name(const char *name)
         cfg_port_unlock();
         return ESP_OK;
     }
-    err = to_default ? cfg_port_erase_key(NVS_NAME) : cfg_port_set_str(NVS_NAME, name);
+    err = to_default ? cfg_port_erase_key(CFG_NVS_KEY_NAME) : cfg_port_set_str(CFG_NVS_KEY_NAME, name);
     if (err == ESP_OK) {
         err = cfg_port_commit();
     }
@@ -544,10 +674,10 @@ static esp_err_t set_speaker(const uint8_t *addr, bool clear_addr, const char *n
         return ESP_OK;
     }
     if (addr_change) {
-        err = addr ? cfg_port_set_blob(NVS_SPK_ADDR, addr, 6) : cfg_port_erase_key(NVS_SPK_ADDR);
+        err = addr ? cfg_port_set_blob(CFG_NVS_KEY_SPK_ADDR, addr, 6) : cfg_port_erase_key(CFG_NVS_KEY_SPK_ADDR);
     }
     if (err == ESP_OK && name_change) {
-        err = put_str(NVS_SPK_NAME, name);
+        err = put_str(CFG_NVS_KEY_SPK_NAME, name);
     }
     if (err == ESP_OK) {
         err = cfg_port_commit();
@@ -587,173 +717,203 @@ esp_err_t cfg_set_speaker(const uint8_t addr[6], const char *name)
     return set_speaker(addr, addr == NULL, name ? name : "");
 }
 
-static esp_err_t set_u32(const char *nvs_key, uint32_t *field, uint32_t v, cfg_key_t key)
-{
-    esp_err_t err = ready();
-    if (err != ESP_OK) {
-        return err;
-    }
-    cfg_port_lock();
-    if (*field == v) {
-        cfg_port_unlock();
-        return ESP_OK;
-    }
-    err = cfg_port_set_u32(nvs_key, v);
-    if (err == ESP_OK) {
-        err = cfg_port_commit();
-    }
-    if (err == ESP_OK) {
-        *field = v;
-    }
-    cfg_port_unlock();
-    if (err == ESP_OK) {
-        notify(key);
-    }
-    return err;
-}
-
 esp_err_t cfg_set_codec(cfg_codec_t codec)
 {
-    if ((unsigned)codec > CFG_CODEC_MAX) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    esp_err_t err = ready();
-    if (err != ESP_OK) {
-        return err;
-    }
-    cfg_port_lock();
-    if (s_c.codec == codec) {
-        cfg_port_unlock();
-        return ESP_OK;
-    }
-    err = cfg_port_set_u32(NVS_CODEC, (uint32_t)codec);
-    if (err == ESP_OK) {
-        err = cfg_port_commit();
-    }
-    if (err == ESP_OK) {
-        s_c.codec = codec;
-    }
-    cfg_port_unlock();
-    if (err == ESP_OK) {
-        notify(CFG_KEY_CODEC);
-    }
-    return err;
+    return set_scalar(&cfg_desc[K_CODEC], (uint32_t)codec);
 }
 
 esp_err_t cfg_set_output_delay_ms(uint32_t ms)
 {
-    if (ms > CFG_OUTPUT_DELAY_MAX_MS) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    return set_u32(NVS_DELAY, &s_c.delay_ms, ms, CFG_KEY_OUTPUT_DELAY);
+    return set_scalar(&cfg_desc[K_DELAY], ms);
 }
 
 esp_err_t cfg_set_ring_ms(uint32_t ms)
 {
-    if (ms < CFG_RING_MIN_MS || ms > CFG_RING_MAX_MS) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    return set_u32(NVS_RING, &s_c.ring_ms, ms, CFG_KEY_RING);
+    return set_scalar(&cfg_desc[K_RING], ms);
 }
 
 esp_err_t cfg_set_volume(uint32_t volume)
 {
-    if (volume > CFG_VOLUME_MAX) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    return set_u32(NVS_VOLUME, &s_c.volume, volume, CFG_KEY_VOLUME);
+    return set_scalar(&cfg_desc[K_VOLUME], volume);
 }
 
 esp_err_t cfg_set_transport(cfg_transport_t transport)
 {
-    if ((unsigned)transport > CFG_TRANSPORT_PCM) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    esp_err_t err = ready();
-    if (err != ESP_OK) {
-        return err;
-    }
-    cfg_port_lock();
-    if (s_c.transport == transport) {
-        cfg_port_unlock();
-        return ESP_OK;
-    }
-    err = cfg_port_set_u32(NVS_TRANSPORT, (uint32_t)transport);
-    if (err == ESP_OK) {
-        err = cfg_port_commit();
-    }
-    if (err == ESP_OK) {
-        s_c.transport = transport;
-    }
-    cfg_port_unlock();
-    if (err == ESP_OK) {
-        notify(CFG_KEY_TRANSPORT);
-    }
-    return err;
+    return set_scalar(&cfg_desc[K_TRANSPORT], (uint32_t)transport);
 }
 
 esp_err_t cfg_set_sendspin_buf_kb(uint32_t kb)
 {
-    if (!sendspin_buf_valid(kb)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    return set_u32(NVS_SS_BUF, &s_c.sendspin_buf_kb, kb, CFG_KEY_SENDSPIN_BUF);
-}
-
-static esp_err_t set_bool(const char *nvs_key, bool *field, bool on, cfg_key_t key)
-{
-    esp_err_t err = ready();
-    if (err != ESP_OK) {
-        return err;
-    }
-    cfg_port_lock();
-    if (*field == on) {
-        cfg_port_unlock();
-        return ESP_OK;
-    }
-    err = cfg_port_set_u32(nvs_key, on ? 1 : 0);
-    if (err == ESP_OK) {
-        err = cfg_port_commit();
-    }
-    if (err == ESP_OK) {
-        *field = on;
-    }
-    cfg_port_unlock();
-    if (err == ESP_OK) {
-        notify(key);
-    }
-    return err;
+    return set_scalar(&cfg_desc[K_SS_BUF], kb);
 }
 
 esp_err_t cfg_set_sendspin_guest(bool on)
 {
-    return set_bool(NVS_SS_GUEST, &s_c.sendspin_guest, on, CFG_KEY_SENDSPIN_GUEST);
+    return set_scalar(&cfg_desc[K_SS_GUEST], on ? 1 : 0);
 }
 
 esp_err_t cfg_set_bt_afh_auto(bool on)
 {
-    return set_bool(NVS_BT_AFH, &s_c.bt_afh_auto, on, CFG_KEY_BT_AFH);
+    return set_scalar(&cfg_desc[K_BT_AFH], on ? 1 : 0);
+}
+
+esp_err_t cfg_set_bt_role(cfg_bt_role_t role)
+{
+    if (role != CFG_BT_ROLE_MASTER && role != CFG_BT_ROLE_ASK && role != CFG_BT_ROLE_ANY) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = ready();
+    if (err != ESP_OK) {
+        return err;
+    }
+    bool master = role != CFG_BT_ROLE_ANY;
+    bool ask = role == CFG_BT_ROLE_ASK;
+    cfg_port_lock();
+    if (s_c.bt_master == master && s_c.bt_ask == ask) {
+        cfg_port_unlock();
+        return ESP_OK;
+    }
+    err = cfg_port_set_u32(CFG_NVS_KEY_BT_MASTER, master ? 1 : 0);
+    if (err == ESP_OK) {
+        err = ask ? cfg_port_set_u32(CFG_NVS_KEY_BT_ASK, 1) : cfg_port_erase_key(CFG_NVS_KEY_BT_ASK);
+    }
+    if (err == ESP_OK) {
+        err = cfg_port_commit();
+    }
+    if (err == ESP_OK) {
+        s_c.bt_master = master;
+        s_c.bt_ask = ask;
+    }
+    cfg_port_unlock();
+    if (err == ESP_OK) {
+        notify(CFG_KEY_BT_ROLE);
+    }
+    return err;
 }
 
 esp_err_t cfg_set_bt_master(bool on)
 {
-    return set_bool(NVS_BT_MASTER, &s_c.bt_master, on, CFG_KEY_BT_ROLE);
+    return cfg_set_bt_role(on ? CFG_BT_ROLE_MASTER : CFG_BT_ROLE_ANY);
+}
+
+esp_err_t cfg_set_coex_stock(bool stock)
+{
+    return set_scalar(&cfg_desc[K_COEX], stock ? 1 : 0);
 }
 
 esp_err_t cfg_set_rate(uint32_t hz)
 {
-    if (!rate_valid(hz)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    return set_u32(NVS_RATE, &s_c.rate, hz, CFG_KEY_RATE);
+    return set_scalar(&cfg_desc[K_RATE], hz);
 }
 
 esp_err_t cfg_set_bits(uint32_t bits)
 {
-    if (!bits_valid(bits)) {
-        return ESP_ERR_INVALID_ARG;
+    return set_scalar(&cfg_desc[K_BITS], bits);
+}
+
+esp_err_t cfg_set_ldac_q(cfg_ldac_q_t q)
+{
+    return set_scalar(&cfg_desc[K_LDAC_Q], (uint32_t)q);
+}
+
+esp_err_t cfg_set_rate_max(cfg_rate_max_t m)
+{
+    return set_scalar(&cfg_desc[K_RATE_MAX], (uint32_t)m);
+}
+
+esp_err_t cfg_set_rate_mode(cfg_rate_mode_t m)
+{
+    return set_scalar(&cfg_desc[K_RATE_MODE], (uint32_t)m);
+}
+
+esp_err_t cfg_set_netcon_port(uint32_t port)
+{
+    return set_scalar(&cfg_desc[K_NETCON_PORT], port);
+}
+
+esp_err_t cfg_set_wifi_ch(uint32_t ch)
+{
+    return set_scalar(&cfg_desc[K_WIFI_CH], ch);
+}
+
+esp_err_t cfg_set_serial(uint32_t v)
+{
+    return set_scalar(&cfg_desc[K_SERIAL], v);
+}
+
+esp_err_t cfg_set_netcon(uint32_t v)
+{
+    return set_scalar(&cfg_desc[K_NETCON], v);
+}
+
+esp_err_t cfg_set_ota_port(uint32_t port)
+{
+    return set_scalar(&cfg_desc[K_OTA_PORT], port);
+}
+
+esp_err_t cfg_set_aac_br_kbps(uint32_t kbps)
+{
+    return set_scalar(&cfg_desc[K_AAC_BR], kbps);
+}
+
+static const char *const s_sbc_modes[CFG_SBC_MODE_MAX + 1] = { "joint", "stereo", "dual" };
+
+const char *cfg_sbc_text(uint32_t v, char *out, size_t len)
+{
+    uint8_t m = CFG_SBC_MODE(v), bp = CFG_SBC_BP(v);
+    char b[8];
+    snprintf(b, sizeof(b), "%u", bp);
+    snprintf(out, len, "%s,%s,%s", m <= CFG_SBC_MODE_MAX ? s_sbc_modes[m] : "?", CFG_SBC_SNR(v) ? "snr" : "loudness",
+             bp ? b : "auto");
+    return out;
+}
+
+bool cfg_sbc_parse(const char *text, uint32_t base, uint32_t *out)
+{
+    uint8_t m = CFG_SBC_MODE(base), snr = CFG_SBC_SNR(base), bp = CFG_SBC_BP(base);
+    char buf[48];
+    if (text == NULL || strlen(text) >= sizeof(buf)) {
+        return false;
     }
-    return set_u32(NVS_BITS, &s_c.bits, bits, CFG_KEY_BITS);
+    strcpy(buf, text);
+    bool any = false;
+    for (char *save = NULL, *tok = strtok_r(buf, ", ", &save); tok; tok = strtok_r(NULL, ", ", &save)) {
+        bool ok = false;
+        for (uint8_t i = 0; i <= CFG_SBC_MODE_MAX; i++) {
+            if (strcasecmp(tok, s_sbc_modes[i]) == 0) {
+                m = i;
+                ok = true;
+            }
+        }
+        uint32_t n;
+        if (strcasecmp(tok, "loudness") == 0) {
+            snr = 0;
+            ok = true;
+        } else if (strcasecmp(tok, "snr") == 0) {
+            snr = 1;
+            ok = true;
+        } else if (strcasecmp(tok, "auto") == 0) {
+            bp = 0;
+            ok = true;
+        } else if (!ok && cfg_parse_uint(tok, CFG_SBC_BP_MIN, CFG_SBC_BP_MAX, &n)) {
+            bp = (uint8_t)n;
+            ok = true;
+        }
+        if (!ok) {
+            return false;
+        }
+        any = true;
+    }
+    if (!any) {
+        return false;
+    }
+    *out = CFG_SBC_PACK(m, snr, bp);
+    return true;
+}
+
+esp_err_t cfg_set_sbc(uint32_t packed)
+{
+    return set_scalar(&cfg_desc[K_SBC], packed);
 }
 
 esp_err_t cfg_factory_reset(void)
@@ -778,59 +938,124 @@ esp_err_t cfg_factory_reset(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Custom operations of the rows (cfg_table.def) */
+
+static void format_ssid(char *out, size_t outlen)
+{
+    char ssid[CFG_SSID_MAX];
+    cfg_get_wifi(ssid, NULL);
+    cfg_quote(ssid, out, outlen);
+}
+
+static bool password_present(void)
+{
+    cfg_port_lock();
+    bool set = s_c.password[0] != '\0';
+    cfg_port_unlock();
+    return set;
+}
+
+static void format_hostname(char *out, size_t outlen)
+{
+    char v[CFG_HOSTNAME_MAX];
+    cfg_get_hostname(v);
+    snprintf(out, outlen, "%s", v);
+}
+
+static void format_speaker_addr(char *out, size_t outlen)
+{
+    uint8_t a[6];
+    char txt[CFG_BDADDR_STR_LEN];
+    snprintf(out, outlen, "%s", cfg_get_speaker_addr(a) ? cfg_bdaddr_format(a, txt) : "<none>");
+}
+
+static void format_bt_role(char *out, size_t outlen)
+{
+    snprintf(out, outlen, "%s", cfg_bt_role_name(cfg_get_bt_role()));
+}
+
+static bool ap_key_present(void)
+{
+    return cfg_get_ap_key(NULL);
+}
+
+static esp_err_t set_text_ssid(const char *value, const char **reason)
+{
+    if (value[0] == '\0') {
+        *reason = "invalid value";
+        return cfg_clear_wifi();
+    }
+    char pass[CFG_PASSWORD_MAX];
+    cfg_get_wifi(NULL, pass);
+    esp_err_t err = cfg_set_wifi(value, pass);
+    memset(pass, 0, sizeof(pass));
+    return err;
+}
+
+static esp_err_t set_text_password(const char *value, const char **reason)
+{
+    char ssid[CFG_SSID_MAX];
+    if (!cfg_get_wifi(ssid, NULL)) {
+        *reason = "set wifi_ssid first (or use: wifi <ssid> <password>)";
+        return ESP_ERR_INVALID_ARG;
+    }
+    return cfg_set_wifi(ssid, value);
+}
+
+static esp_err_t set_text_speaker_addr(const char *value, const char **reason)
+{
+    if (value[0] == '\0') {
+        *reason = "invalid value";
+        return cfg_set_speaker_addr(NULL);
+    }
+    uint8_t a[6];
+    return cfg_bdaddr_parse(value, a) ? cfg_set_speaker_addr(a) : ESP_ERR_INVALID_ARG;
+}
+
+static esp_err_t set_text_bt_role(const char *value, const char **reason)
+{
+    (void)reason;
+    if (strcasecmp(value, "master") == 0) {
+        return cfg_set_bt_role(CFG_BT_ROLE_MASTER);
+    }
+    if (strcasecmp(value, "ask") == 0) {
+        return cfg_set_bt_role(CFG_BT_ROLE_ASK);
+    }
+    if (strcasecmp(value, "any") == 0) {
+        return cfg_set_bt_role(CFG_BT_ROLE_ANY);
+    }
+    return ESP_ERR_INVALID_ARG;
+}
+
+const cfg_custom_t cfg_custom_ssid = { .load = load_wifi, .format = format_ssid, .set_text = set_text_ssid };
+const cfg_custom_t cfg_custom_password = { .present = password_present, .set_text = set_text_password };
+const cfg_custom_t cfg_custom_name = { .load = load_name };
+const cfg_custom_t cfg_custom_hostname = { .format = format_hostname };
+const cfg_custom_t cfg_custom_speaker_addr = { .load = load_speaker_addr, .format = format_speaker_addr,
+                                               .set_text = set_text_speaker_addr };
+const cfg_custom_t cfg_custom_bt_role = { .load = load_bt_role, .format = format_bt_role,
+                                          .set_text = set_text_bt_role };
+const cfg_custom_t cfg_custom_ap_key = { .load = load_ap_key, .present = ap_key_present };
+
+/* ------------------------------------------------------------------------ */
 /* Text interface */
-
-typedef enum {
-    K_SSID,
-    K_PASS,
-    K_NAME,
-    K_HOSTNAME,
-    K_SPK_ADDR,
-    K_SPK_NAME,
-    K_CODEC,
-    K_DELAY,
-    K_RING,
-    K_VOLUME,
-    K_TRANSPORT,
-    K_SS_BUF,
-    K_SS_GUEST,
-    K_BT_AFH,
-    K_BT_ROLE,
-    K_RATE,
-    K_BITS,
-    K_COUNT
-} text_key_t;
-
-static const char *const s_key_names[K_COUNT] = {
-    [K_SSID] = "wifi_ssid",
-    [K_PASS] = "wifi_password",
-    [K_NAME] = "name",
-    [K_HOSTNAME] = "hostname",
-    [K_SPK_ADDR] = "speaker_addr",
-    [K_SPK_NAME] = "speaker_name",
-    [K_CODEC] = "codec",
-    [K_DELAY] = "delay",
-    [K_RING] = "ring",
-    [K_VOLUME] = "volume",
-    [K_TRANSPORT] = "transport",
-    [K_SS_BUF] = "sendspin_buf",
-    [K_SS_GUEST] = "sendspin_guest",
-    [K_BT_AFH] = "bt_afh",
-    [K_BT_ROLE] = "bt_role",
-    [K_RATE] = "rate",
-    [K_BITS] = "bits",
-};
 
 const char *cfg_key_list(void)
 {
-    return "wifi_ssid wifi_password name speaker_addr speaker_name codec delay ring volume transport "
-           "sendspin_buf sendspin_guest bt_afh bt_role rate bits";
+    /* " key" per listed row, without the leading space. */
+    return (""
+#define CFG_ROW(id, txt, ...) " " txt
+#define CFG_ROW_RO(id, txt, ...)
+#include "cfg_table.def"
+#undef CFG_ROW
+#undef CFG_ROW_RO
+            ) + 1;
 }
 
 static int find_key(const char *key)
 {
     for (int i = 0; key && i < K_COUNT; ++i) {
-        if (strcmp(key, s_key_names[i]) == 0) {
+        if (strcmp(key, cfg_desc[i].text) == 0) {
             return i;
         }
     }
@@ -839,83 +1064,30 @@ static int find_key(const char *key)
 
 static void format_key(int k, char *out, size_t outlen)
 {
-    char buf[2 * CFG_SPEAKER_NAME_MAX + 3];
-    const char *name = s_key_names[k];
-    switch ((text_key_t)k) {
-    case K_SSID: {
-        char ssid[CFG_SSID_MAX];
-        cfg_get_wifi(ssid, NULL);
-        snprintf(out, outlen, "%s=%s", name, cfg_quote(ssid, buf, sizeof(buf)));
-        break;
+    const cfg_desc_t *d = &cfg_desc[k];
+    char val[2 * CFG_SPEAKER_NAME_MAX + 3];
+    const char *v = val;
+    if (d->custom != NULL && d->custom->format != NULL) {
+        d->custom->format(val, sizeof(val));
+    } else if (d->type == CFG_T_SECRET) {
+        /* The row has no way to the secret's bytes, only to whether one is stored. */
+        v = d->custom->present() ? "<set>" : "<none>";
+    } else if (d->type == CFG_T_STR) {
+        char str[CFG_SPEAKER_NAME_MAX];
+        cfg_port_lock();
+        strcpy(str, (const char *)&s_c + d->off);
+        cfg_port_unlock();
+        cfg_quote(str, val, sizeof(val));
+    } else {
+        cfg_port_lock();
+        uint32_t x = field_get(&s_c, d);
+        cfg_port_unlock();
+        snprintf(val, sizeof(val), "%lu", (unsigned long)x);
+        if (d->name != NULL) {
+            v = d->name(x, val, sizeof(val));
+        }
     }
-    case K_PASS: {
-        char pass[CFG_PASSWORD_MAX];
-        cfg_get_wifi(NULL, pass);
-        snprintf(out, outlen, "%s=%s", name, pass[0] ? "<set>" : "<none>");
-        memset(pass, 0, sizeof(pass));
-        break;
-    }
-    case K_NAME: {
-        char v[CFG_PLAYER_NAME_MAX];
-        cfg_get_player_name(v);
-        snprintf(out, outlen, "%s=%s", name, cfg_quote(v, buf, sizeof(buf)));
-        break;
-    }
-    case K_HOSTNAME: {
-        char v[CFG_HOSTNAME_MAX];
-        cfg_get_hostname(v);
-        snprintf(out, outlen, "%s=%s", name, v);
-        break;
-    }
-    case K_SPK_ADDR: {
-        uint8_t a[6];
-        char txt[CFG_BDADDR_STR_LEN];
-        snprintf(out, outlen, "%s=%s", name,
-                 cfg_get_speaker_addr(a) ? cfg_bdaddr_format(a, txt) : "<none>");
-        break;
-    }
-    case K_SPK_NAME: {
-        char v[CFG_SPEAKER_NAME_MAX];
-        cfg_get_speaker_name(v);
-        snprintf(out, outlen, "%s=%s", name, cfg_quote(v, buf, sizeof(buf)));
-        break;
-    }
-    case K_CODEC:
-        snprintf(out, outlen, "%s=%s", name, cfg_codec_name(cfg_get_codec()));
-        break;
-    case K_DELAY:
-        snprintf(out, outlen, "%s=%lu", name, (unsigned long)cfg_get_output_delay_ms());
-        break;
-    case K_RING:
-        snprintf(out, outlen, "%s=%lu", name, (unsigned long)cfg_get_ring_ms());
-        break;
-    case K_VOLUME:
-        snprintf(out, outlen, "%s=%lu", name, (unsigned long)cfg_get_volume());
-        break;
-    case K_TRANSPORT:
-        snprintf(out, outlen, "%s=%s", name, cfg_transport_name(cfg_get_transport()));
-        break;
-    case K_SS_BUF:
-        snprintf(out, outlen, "%s=%lu", name, (unsigned long)cfg_get_sendspin_buf_kb());
-        break;
-    case K_SS_GUEST:
-        snprintf(out, outlen, "%s=%s", name, cfg_get_sendspin_guest() ? "on" : "off");
-        break;
-    case K_BT_AFH:
-        snprintf(out, outlen, "%s=%s", name, cfg_get_bt_afh_auto() ? "auto" : "off");
-        break;
-    case K_BT_ROLE:
-        snprintf(out, outlen, "%s=%s", name, cfg_get_bt_master() ? "master" : "any");
-        break;
-    case K_RATE:
-        snprintf(out, outlen, "%s=%lu", name, (unsigned long)cfg_get_rate());
-        break;
-    case K_BITS:
-        snprintf(out, outlen, "%s=%lu", name, (unsigned long)cfg_get_bits());
-        break;
-    case K_COUNT:
-        break;
-    }
+    snprintf(out, outlen, "%s=%s", d->text, v);
 }
 
 esp_err_t cfg_get_by_key(const char *key, char *out, size_t outlen)
@@ -948,14 +1120,33 @@ void cfg_format_all(char *out, size_t outlen)
     }
 }
 
+const char *cfg_store_fail_text(esp_err_t err)
+{
+    return err == ESP_ERR_NO_MEM ? "no memory" : "storage error";
+}
+
 static esp_err_t fail(char *msg, size_t msglen, esp_err_t err, const char *reason)
 {
     if (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_NOT_FOUND) {
         snprintf(msg, msglen, "%s", reason);
     } else {
-        snprintf(msg, msglen, "storage error: %s", cfg_port_err_name(err));
+        snprintf(msg, msglen, "%s: %s", cfg_store_fail_text(err), cfg_port_err_name(err));
     }
     return err;
+}
+
+/* Parses value by the row and stores it; *reason may be replaced. */
+static esp_err_t set_text(const cfg_desc_t *d, const char *value, const char **reason)
+{
+    if (d->custom != NULL && d->custom->set_text != NULL) {
+        return d->custom->set_text(value, reason);
+    }
+    if (d->type == CFG_T_STR || d->type == CFG_T_SECRET) {
+        return d->set_str(value);
+    }
+    uint32_t v;
+    bool ok = d->parse != NULL ? d->parse(value, &v) : cfg_parse_uint(value, d->min, d->max, &v);
+    return ok ? set_scalar(d, v) : ESP_ERR_INVALID_ARG;
 }
 
 esp_err_t cfg_set_by_key(const char *key, const char *value, char *msg, size_t msglen)
@@ -966,125 +1157,74 @@ esp_err_t cfg_set_by_key(const char *key, const char *value, char *msg, size_t m
         msglen = sizeof(dummy);
     }
     int k = find_key(key);
-    if (k < 0 || k == K_HOSTNAME) {
-        return fail(msg, msglen, ESP_ERR_NOT_FOUND,
-                    k == K_HOSTNAME ? "hostname is derived from name and cannot be set"
-                                    : "unknown key");
+    if (k < 0 || (cfg_desc[k].flags & CFG_F_READONLY)) {
+        return fail(msg, msglen, ESP_ERR_NOT_FOUND, k < 0 ? "unknown key" : cfg_desc[k].reason);
     }
     if (value == NULL) {
         value = "";
     }
-    esp_err_t err = ESP_OK;
-    const char *reason = "invalid value";
-    uint32_t v;
-    switch ((text_key_t)k) {
-    case K_SSID:
-        if (value[0] == '\0') {
-            err = cfg_clear_wifi();
-        } else {
-            char pass[CFG_PASSWORD_MAX];
-            cfg_get_wifi(NULL, pass);
-            err = cfg_set_wifi(value, pass);
-            memset(pass, 0, sizeof(pass));
-            reason = "SSID must be 1..32 bytes without control characters";
-        }
-        break;
-    case K_PASS: {
-        char ssid[CFG_SSID_MAX];
-        if (!cfg_get_wifi(ssid, NULL)) {
-            err = ESP_ERR_INVALID_ARG;
-            reason = "set wifi_ssid first (or use: wifi <ssid> <password>)";
-        } else {
-            err = cfg_set_wifi(ssid, value);
-            reason = "password must be empty, 8..63 printable ASCII characters or 64 hex digits";
-        }
-        break;
-    }
-    case K_NAME:
-        err = cfg_set_player_name(value);
-        reason = "name must be 1..63 bytes, no control characters, no leading/trailing space";
-        break;
-    case K_SPK_ADDR:
-        if (value[0] == '\0') {
-            err = cfg_set_speaker_addr(NULL);
-        } else {
-            uint8_t a[6];
-            err = cfg_bdaddr_parse(value, a) ? cfg_set_speaker_addr(a) : ESP_ERR_INVALID_ARG;
-            reason = "speaker_addr must look like aa:bb:cc:dd:ee:ff";
-        }
-        break;
-    case K_SPK_NAME:
-        err = cfg_set_speaker_name(value);
-        reason = "speaker_name must be at most 248 bytes without control characters";
-        break;
-    case K_CODEC: {
-        cfg_codec_t c;
-        err = cfg_codec_parse(value, &c) ? cfg_set_codec(c) : ESP_ERR_INVALID_ARG;
-        reason = "codec must be auto, aptxhd, aptx or sbc";
-        break;
-    }
-    case K_DELAY:
-        err = cfg_parse_uint(value, CFG_OUTPUT_DELAY_MIN_MS, CFG_OUTPUT_DELAY_MAX_MS, &v)
-                  ? cfg_set_output_delay_ms(v) : ESP_ERR_INVALID_ARG;
-        reason = "delay must be an integer 0..5000 (ms)";
-        break;
-    case K_RING:
-        err = cfg_parse_uint(value, CFG_RING_MIN_MS, CFG_RING_MAX_MS, &v)
-                  ? cfg_set_ring_ms(v) : ESP_ERR_INVALID_ARG;
-        reason = "ring must be an integer 50..2000 (ms)";
-        break;
-    case K_VOLUME:
-        err = cfg_parse_uint(value, 0, CFG_VOLUME_MAX, &v) ? cfg_set_volume(v) : ESP_ERR_INVALID_ARG;
-        reason = "volume must be an integer 0..100";
-        break;
-    case K_TRANSPORT: {
-        cfg_transport_t t;
-        err = cfg_transport_parse(value, &t) ? cfg_set_transport(t) : ESP_ERR_INVALID_ARG;
-        reason = "transport must be auto, flac or pcm";
-        break;
-    }
-    case K_SS_BUF:
-        err = cfg_parse_uint(value, 0, CFG_SENDSPIN_BUF_MAX_KB, &v) ? cfg_set_sendspin_buf_kb(v)
-                                                                   : ESP_ERR_INVALID_ARG;
-        reason = "sendspin_buf must be 0 (library default) or an integer 16..4096 (KiB)";
-        break;
-    case K_SS_GUEST: {
-        bool on;
-        err = cfg_parse_bool(value, &on) ? cfg_set_sendspin_guest(on) : ESP_ERR_INVALID_ARG;
-        reason = "sendspin_guest must be on or off";
-        break;
-    }
-    case K_BT_AFH:
-        if (strcasecmp(value, "auto") == 0 || strcasecmp(value, "off") == 0) {
-            err = cfg_set_bt_afh_auto(strcasecmp(value, "auto") == 0);
-        } else {
-            err = ESP_ERR_INVALID_ARG;
-        }
-        reason = "bt_afh must be auto or off";
-        break;
-    case K_BT_ROLE:
-        if (strcasecmp(value, "master") == 0 || strcasecmp(value, "any") == 0) {
-            err = cfg_set_bt_master(strcasecmp(value, "master") == 0);
-        } else {
-            err = ESP_ERR_INVALID_ARG;
-        }
-        reason = "bt_role must be master or any";
-        break;
-    case K_RATE:
-        err = cfg_parse_uint(value, CFG_RATE_44K, CFG_RATE_48K, &v) ? cfg_set_rate(v) : ESP_ERR_INVALID_ARG;
-        reason = "rate must be 44100 or 48000";
-        break;
-    case K_BITS:
-        err = cfg_parse_uint(value, 16, 24, &v) ? cfg_set_bits(v) : ESP_ERR_INVALID_ARG;
-        reason = "bits must be 16 or 24";
-        break;
-    case K_HOSTNAME:
-    case K_COUNT:
-        break;
-    }
+    const char *reason = cfg_desc[k].reason;
+    esp_err_t err = set_text(&cfg_desc[k], value, &reason);
     if (err != ESP_OK) {
         return fail(msg, msglen, err, reason);
     }
     format_key(k, msg, msglen);
     return ESP_OK;
+}
+
+const char *cfg_web_key(const char *key, bool *free_text)
+{
+    int k = find_key(key);
+    if (k < 0 || !(cfg_desc[k].flags & CFG_F_WEB)) {
+        return NULL;
+    }
+    *free_text = cfg_desc[k].type == CFG_T_STR;
+    return cfg_desc[k].text;
+}
+
+bool cfg_canon_by_key(const char *key, const char *value, char *out, size_t cap)
+{
+    int k = find_key(key);
+    if (k < 0 || value == NULL || cap == 0) {
+        return false;
+    }
+    const cfg_desc_t *d = &cfg_desc[k];
+    char num[16];
+    const char *canon = num;
+    if (d->type == CFG_T_STR) {
+        if (!d->str_valid(value)) {
+            return false;
+        }
+        canon = value;
+    } else if (is_scalar(d)) {
+        uint32_t v;
+        bool ok = d->parse != NULL ? d->parse(value, &v) : cfg_parse_uint(value, d->min, d->max, &v);
+        if (!ok || v < d->min || v > d->max || (d->valid != NULL && !d->valid(v))) {
+            return false;
+        }
+        snprintf(num, sizeof(num), "%lu", (unsigned long)v);
+        if (d->name != NULL) {
+            canon = d->name(v, num, sizeof(num));
+        }
+    } else {
+        return false;
+    }
+    if (strlen(canon) >= cap) {
+        return false;
+    }
+    strcpy(out, canon);
+    return true;
+}
+
+const char *cfg_choice_by_key(const char *key, unsigned i)
+{
+    int k = find_key(key);
+    if (k < 0) {
+        return NULL;
+    }
+    const cfg_desc_t *d = &cfg_desc[k];
+    if ((d->type != CFG_T_ENUM && d->type != CFG_T_BOOL) || i > d->max - d->min) {
+        return NULL;
+    }
+    return d->name(d->min + i, NULL, 0);
 }

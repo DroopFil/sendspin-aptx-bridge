@@ -1,0 +1,47 @@
+menu "Bridge settings"
+
+    config BRIDGE_SETUP_AP
+        bool "Set-up access point"
+        default y
+        select ESP_WIFI_SOFTAP_SUPPORT
+        help
+            The access point "<host name>-setup" (cfg_ap.h): up while no
+            Wi-Fi network is stored, or while the stored one gives no
+            address, so that a module without a serial port is set up
+            from a browser (the status page and its configuration part on
+            192.168.4.1); down while a network is usable and while a
+            stream plays, unless the setting ap = on keeps it. It selects
+            the Wi-Fi driver's soft-AP part, which costs flash and some
+            IRAM; while down the access point costs no air time.
+
+            Without it an application with update support that finds no
+            network stored restarts into the recovery image, which offers
+            the same access point with a Wi-Fi form.
+
+    config BRIDGE_DEV_COMMANDS
+        bool "Development console commands"
+        default n
+        help
+            Console commands that a released image must not offer, because
+            anyone with a console could stop the device or run it outside
+            the states the tests cover: "panic_note abort" and "panic_note
+            block" (a panic, and a TCP/IP thread that stops running calls,
+            to check the panic record and the lock-up watch), the
+            measurement switches of "bt", "aac" and "coex" (packet sizes,
+            levels, link settings, encoder memory, the policy's valve, drop
+            guard, tight state and tick-tock), the local test tone ("bt
+            tone") and the cipher's on-chip self-test ("fastaead
+            selftest"). None of them is stored. Development images only.
+
+    config CFG_SERIAL_CONSOLE_DEFAULT_ON
+        bool "Serial console on unless the setting serial says otherwise"
+        default y
+        help
+            The default of the stored setting serial in images with the
+            network console, which may then switch the serial console off
+            (a console that does not start is not created at all, and its
+            internal RAM is left to the rest of the bridge). Images without
+            the network console, and the recovery image, always start the
+            serial console, whatever is stored: it is their only console.
+
+endmenu

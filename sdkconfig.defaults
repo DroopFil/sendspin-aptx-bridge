@@ -128,13 +128,14 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=n
 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 
 # --- Wi-Fi / lwIP -----------------------------------------------------------
-# Station only. Wi-Fi + Bluedroid nearly fill IRAM on the ESP32. The lwIP
-# IRAM speed optimisations and the Wi-Fi "extra" one are given up for room.
+# A station, plus the set-up access point (CONFIG_BRIDGE_SETUP_AP, which
+# selects the driver's soft-AP part). Wi-Fi + Bluedroid nearly fill IRAM on
+# the ESP32. The lwIP IRAM speed optimisations and the Wi-Fi "extra" one
+# are given up for room.
 # The Wi-Fi driver's main and RX hot paths stay in IRAM: from flash they run
 # slower and miss the cache more often, because PSRAM traffic shares the bus
 # with flash; Wi-Fi then takes more of core 0, which it shares with the
 # Bluetooth controller and host.
-CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
 CONFIG_ESP_WIFI_IRAM_OPT=y
 CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=y

@@ -126,6 +126,7 @@ target_compile_definitions(audio_pipe_host_rebase PRIVATE AUDIO_PIPE_POS_LIMIT=3
 add_library(config_host STATIC
     "${FIRMWARE_COMPONENTS_DIR}/config/cfg_values.c"
     "${FIRMWARE_COMPONENTS_DIR}/config/cfg_settings.c"
+    "${FIRMWARE_COMPONENTS_DIR}/config/cfg_table.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/config/fake_port.c")
 target_include_directories(config_host PUBLIC
     "${FIRMWARE_COMPONENTS_DIR}/config/include"

@@ -74,6 +74,24 @@ void fake_put_u32(const char *key, uint32_t val) { put(key, T_U32, &val, sizeof(
 void fake_put_blob(const char *key, const void *buf, size_t len) { put(key, T_BLOB, buf, len); }
 bool fake_has(const char *key) { return find(key) != NULL; }
 
+unsigned fake_dump(fake_entry_t *out, unsigned max)
+{
+    unsigned n = 0;
+    for (int i = 0; i < MAX_ENTRIES; ++i) {
+        if (!s_e[i].used) {
+            continue;
+        }
+        if (n < max) {
+            out[n].key = s_e[i].key;
+            out[n].type = s_e[i].type == T_STR ? 's' : s_e[i].type == T_U32 ? 'u' : 'b';
+            out[n].data = s_e[i].data;
+            out[n].len = s_e[i].len;
+        }
+        n++;
+    }
+    return n;
+}
+
 /* --- cfg_port.h ---------------------------------------------------------- */
 
 esp_err_t cfg_port_open(const char *ns)

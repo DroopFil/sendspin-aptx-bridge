@@ -1,16 +1,44 @@
 # Tests for components/config: value parsing and formatting, and the
 # settings store on an in-memory replacement for NVS (config_host in the
 # top-level file). The console and Wi-Fi parts are target-only.
+#   bdaddr ... quote       parsing, validation and formatting of values
+#                          (addresses, codec and transport names, ranges,
+#                          SSID and password rules, names from the MAC,
+#                          quoting for console output)
+#   defaults ... the rest  the store: defaults, values surviving a simulated
+#                          restart, bad stored data falling back to defaults,
+#                          the console's text interface, secrets never in
+#                          formatted output, change listeners, no write for
+#                          an unchanged value, storage errors leaving the
+#                          cache unchanged
+#   stored_golden          the stored names and encodings of every setting
+#                          (written by the typed setters, read back by
+#                          cfg_init), the erase rules, the key list and the
+#                          text interface's answer for every key
+#   table_rows             each row of the settings table (cfg_table.def)
+#                          against the text interface: order, default,
+#                          accepted words and bounds, message
 
 add_executable(test_config test_config.c)
 target_link_libraries(test_config PRIVATE config_host)
 target_compile_options(test_config PRIVATE -Wall -Wextra -Werror)
+
 foreach(t bdaddr codec transport_values uint wifi_values names hostname quote
           defaults persist invalid_stored set_by_key secrets notify
           unchanged_no_write write_failure open_failure speaker factory_reset
-          sendspin_settings bt_link_settings audio_format)
+          sendspin_settings bt_link_settings audio_format ldac_settings
+          coex_setting rate_settings netcon_port ota_port ap_settings sbc_setting wifi_ch consoles console_plan
+          stored_golden table_rows)
     add_test(NAME config.${t} COMMAND test_config ${t})
 endforeach()
+
+# The settings component does not depend on the codecs: the LDAC settings
+# exist in every image, and an image without LDAC must still load them. The
+# host library is the code of the firmware component, so a reference to a
+# codec symbol shows up here.
+add_test(NAME config.no_codec_symbols
+    COMMAND "${CMAKE_COMMAND}" -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:config_host>
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/no_codec_symbols.cmake")
 
 # The set-up access point rule (cfg_ap_rule.c, pure): when the access point
 # starts, stops and returns.

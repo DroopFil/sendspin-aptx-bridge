@@ -38,13 +38,72 @@ extern "C" {
 
 /* Codec preference for the A2DP link. The values are stored: append only. */
 typedef enum {
-    CFG_CODEC_AUTO   = 0, /* best the speaker offers: aptX HD, then aptX, then SBC */
+    CFG_CODEC_AUTO   = 0, /* best the speaker offers: LDAC (as the image ranks it), aptX HD, aptX, SBC */
     CFG_CODEC_APTX   = 1, /* aptX, SBC when the speaker lacks it; aptX HD is not used */
     CFG_CODEC_SBC    = 2, /* SBC only, even when the speaker offers aptX or aptX HD */
     CFG_CODEC_APTXHD = 3, /* aptX HD, then aptX, then SBC (same order as auto) */
+    CFG_CODEC_LDAC   = 4, /* LDAC, then aptX HD, then aptX, then SBC; in an image
+                           * without LDAC it is kept and ranks as aptxhd */
+    CFG_CODEC_AAC    = 5, /* AAC, then the ldac ranking (the auto ranking in an
+                           * image without LDAC); in an image without AAC it is
+                           * kept and ranks as auto */
 } cfg_codec_t;
 
-#define CFG_CODEC_MAX CFG_CODEC_APTXHD
+#define CFG_CODEC_MAX CFG_CODEC_AAC
+
+/* AAC bit rate (setting aac_br) in kbit/s; 0 is auto (320 kbit/s where the
+ * link carries it). */
+#define CFG_AAC_BR_MIN_KBPS       96
+#define CFG_AAC_BR_MAX_KBPS       320
+
+/* SBC settings (setting sbc), stored as one number: channel mode in bits
+ * 0..3 (0 joint stereo, 1 stereo, 2 dual channel), allocation in bit 4
+ * (0 loudness, 1 SNR), upper bitpool limit in bits 8..15 (0: none). 0 is
+ * the default: the stack's own choice. */
+#define CFG_SBC_MODE_MAX          2
+#define CFG_SBC_BP_MIN            2
+#define CFG_SBC_BP_MAX            53
+#define CFG_SBC_PACK(mode, snr, bp) ((uint32_t)(mode) | ((uint32_t)((snr) ? 1u : 0u) << 4) | ((uint32_t)(bp) << 8))
+#define CFG_SBC_MODE(v)           ((uint8_t)((v) & 0x0Fu))
+#define CFG_SBC_SNR(v)            ((uint8_t)(((v) >> 4) & 1u))
+#define CFG_SBC_BP(v)             ((uint8_t)(((v) >> 8) & 0xFFu))
+
+/* LDAC quality (setting ldac_q). The values are stored: append only. An
+ * image without LDAC keeps the value; it has no effect there. */
+typedef enum {
+    CFG_LDAC_Q_AUTO = 0,  /* rate controller between its floor and ceiling */
+    CFG_LDAC_Q_HQ   = 1,  /* fixed 990 kbit/s at 48 kHz (909 at 44.1 kHz) */
+    CFG_LDAC_Q_SQ   = 2,  /* fixed 660 / 606 kbit/s */
+    CFG_LDAC_Q_MQ   = 3,  /* fixed 330 / 303 kbit/s */
+} cfg_ldac_q_t;
+
+#define CFG_LDAC_Q_MAX CFG_LDAC_Q_MQ
+
+/* Role on the audio link (setting bt_role). */
+typedef enum {
+    CFG_BT_ROLE_MASTER = 0, /* ask for the master role; with the link policy
+                             * also reconnect by paging for it */
+    CFG_BT_ROLE_ASK    = 1, /* ask for the master role only */
+    CFG_BT_ROLE_ANY    = 2, /* accept the role the speaker sets */
+} cfg_bt_role_t;
+/* Highest sampling rate offered to the Sendspin server (setting rate_max).
+ * The values are stored: append only. */
+typedef enum {
+    CFG_RATE_MAX_48K  = 0,  /* 48 kHz: what every codec runs */
+    CFG_RATE_MAX_96K  = 1,  /* 96 kHz (LDAC links that have it) */
+    CFG_RATE_MAX_AUTO = 2,  /* the highest the link can run: 96 kHz today */
+} cfg_rate_max_t;
+
+#define CFG_RATE_MAX_MAX CFG_RATE_MAX_AUTO
+
+/* How many rates are offered (setting rate_mode). The values are stored:
+ * append only. */
+typedef enum {
+    CFG_RATE_MODE_FIXED  = 0, /* one rate; the server converts everything to it */
+    CFG_RATE_MODE_FOLLOW = 1, /* every link rate under the cap; the link follows the stream */
+} cfg_rate_mode_t;
+
+#define CFG_RATE_MODE_MAX CFG_RATE_MODE_FOLLOW
 
 /* Codecs offered to the Sendspin server (at the rate and sample width of the
  * "rate" and "bits" settings, stereo). */
@@ -68,10 +127,27 @@ bool cfg_bdaddr_parse(const char *s, uint8_t addr[6]);
 char *cfg_bdaddr_format(const uint8_t addr[6], char out[CFG_BDADDR_STR_LEN]);
 
 /* "auto", "aptx", "sbc", "aptxhd" (also "aptx-hd", "aptx_hd", "hd"),
- * case-insensitive. */
+ * "ldac", "aac", case-insensitive. */
 bool cfg_codec_parse(const char *s, cfg_codec_t *out);
 /* Lowercase name; "?" for a value outside the enum. */
 const char *cfg_codec_name(cfg_codec_t c);
+
+/* "auto", "hq", "sq", "mq", case-insensitive. */
+bool cfg_ldac_q_parse(const char *s, cfg_ldac_q_t *out);
+/* Lowercase name; "?" for a value outside the enum. */
+const char *cfg_ldac_q_name(cfg_ldac_q_t q);
+
+/* "48000", "96000", "auto", case-insensitive. */
+bool cfg_rate_max_parse(const char *s, cfg_rate_max_t *out);
+/* Name as parsed; "?" for a value outside the enum. */
+const char *cfg_rate_max_name(cfg_rate_max_t m);
+/* The cap in Hz: 48000 or 96000 (auto: 96000). */
+uint32_t cfg_rate_max_hz(cfg_rate_max_t m);
+
+/* "fixed", "follow", case-insensitive. */
+bool cfg_rate_mode_parse(const char *s, cfg_rate_mode_t *out);
+/* Lowercase name; "?" for a value outside the enum. */
+const char *cfg_rate_mode_name(cfg_rate_mode_t m);
 
 /* "auto", "flac", "pcm", case-insensitive. */
 bool cfg_transport_parse(const char *s, cfg_transport_t *out);
@@ -95,6 +171,11 @@ bool cfg_ssid_valid(const char *s);
 /* Password: empty (open network), 8..63 printable ASCII characters (WPA
  * passphrase), or exactly 64 hex digits (pre-shared key). */
 bool cfg_password_valid(const char *s);
+
+/* Access point key: empty (open access point) or 8..63 printable ASCII
+ * characters (WPA2 passphrase; the soft-AP takes no 64-digit key). */
+#define CFG_AP_KEY_MAX 64
+bool cfg_ap_key_valid(const char *s);
 
 /* Player name: 1..63 bytes, no control characters, no leading or trailing
  * space. UTF-8 is accepted as is (not validated beyond the above). */

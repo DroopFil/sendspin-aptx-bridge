@@ -93,6 +93,8 @@ static const char *const s_codec_names[] = {
     [CFG_CODEC_APTX] = "aptx",
     [CFG_CODEC_SBC] = "sbc",
     [CFG_CODEC_APTXHD] = "aptxhd",
+    [CFG_CODEC_LDAC] = "ldac",
+    [CFG_CODEC_AAC] = "aac",
 };
 
 /* Other spellings accepted for aptX HD. */
@@ -132,6 +134,95 @@ const char *cfg_codec_name(cfg_codec_t c)
 {
     if ((unsigned)c < sizeof(s_codec_names) / sizeof(s_codec_names[0])) {
         return s_codec_names[c];
+    }
+    return "?";
+}
+
+static const char *const s_ldac_q_names[] = {
+    [CFG_LDAC_Q_AUTO] = "auto",
+    [CFG_LDAC_Q_HQ] = "hq",
+    [CFG_LDAC_Q_SQ] = "sq",
+    [CFG_LDAC_Q_MQ] = "mq",
+};
+
+bool cfg_ldac_q_parse(const char *s, cfg_ldac_q_t *out)
+{
+    if (s == NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(s_ldac_q_names) / sizeof(s_ldac_q_names[0]); ++i) {
+        if (equal_nocase(s, s_ldac_q_names[i])) {
+            *out = (cfg_ldac_q_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *cfg_ldac_q_name(cfg_ldac_q_t q)
+{
+    if ((unsigned)q < sizeof(s_ldac_q_names) / sizeof(s_ldac_q_names[0])) {
+        return s_ldac_q_names[q];
+    }
+    return "?";
+}
+
+static const char *const s_rate_max_names[] = {
+    [CFG_RATE_MAX_48K] = "48000",
+    [CFG_RATE_MAX_96K] = "96000",
+    [CFG_RATE_MAX_AUTO] = "auto",
+};
+
+bool cfg_rate_max_parse(const char *s, cfg_rate_max_t *out)
+{
+    if (s == NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(s_rate_max_names) / sizeof(s_rate_max_names[0]); ++i) {
+        if (equal_nocase(s, s_rate_max_names[i])) {
+            *out = (cfg_rate_max_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *cfg_rate_max_name(cfg_rate_max_t m)
+{
+    if ((unsigned)m < sizeof(s_rate_max_names) / sizeof(s_rate_max_names[0])) {
+        return s_rate_max_names[m];
+    }
+    return "?";
+}
+
+uint32_t cfg_rate_max_hz(cfg_rate_max_t m)
+{
+    return m == CFG_RATE_MAX_96K || m == CFG_RATE_MAX_AUTO ? 96000u : 48000u;
+}
+
+static const char *const s_rate_mode_names[] = {
+    [CFG_RATE_MODE_FIXED] = "fixed",
+    [CFG_RATE_MODE_FOLLOW] = "follow",
+};
+
+bool cfg_rate_mode_parse(const char *s, cfg_rate_mode_t *out)
+{
+    if (s == NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(s_rate_mode_names) / sizeof(s_rate_mode_names[0]); ++i) {
+        if (equal_nocase(s, s_rate_mode_names[i])) {
+            *out = (cfg_rate_mode_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *cfg_rate_mode_name(cfg_rate_mode_t m)
+{
+    if ((unsigned)m < sizeof(s_rate_mode_names) / sizeof(s_rate_mode_names[0])) {
+        return s_rate_mode_names[m];
     }
     return "?";
 }
@@ -213,6 +304,26 @@ bool cfg_ssid_valid(const char *s)
     }
     size_t n = strlen(s);
     return n >= 1 && n <= CFG_SSID_MAX - 1 && !has_control_char(s);
+}
+
+bool cfg_ap_key_valid(const char *s)
+{
+    if (s == NULL) {
+        return false;
+    }
+    size_t n = strlen(s);
+    if (n == 0) {
+        return true;
+    }
+    if (n < 8 || n > 63) {
+        return false;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        if (s[i] < 0x20 || s[i] > 0x7e) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool cfg_password_valid(const char *s)
