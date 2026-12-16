@@ -34,7 +34,7 @@
 #   test_source_rules.py    brand words only in drivers/, one sender, one
 #                           caller of the stack's write
 
-foreach(exe spk_util spk_frame_mcl spk_drv_soundcore spk_drv_soundcore_earbuds spk_link spk_set spk_registry
+foreach(exe spk_util spk_frame_mcl spk_drv_soundcore spk_drv_soundcore_earbuds spk_drv_soundcore_boom spk_link spk_set spk_registry
             spk_ident)
     add_executable(test_${exe} test_${exe}.c)
     target_link_libraries(test_${exe} PRIVATE speaker_ctl_host)
@@ -65,6 +65,10 @@ endforeach()
 foreach(t build_request full_state ldac_read ldac_write ldac_blocked noise_write layout_offset4 layout_offset6 layout_rejected bad_sum notifications cells_uniform
           match_real_list)
     add_test(NAME speaker_ctl.earbuds_${t} COMMAND test_spk_drv_soundcore_earbuds ${t})
+endforeach()
+
+foreach(t build_request state layout_rejected notifications writes match_real_list)
+    add_test(NAME speaker_ctl.boom_${t} COMMAND test_spk_drv_soundcore_boom ${t})
 endforeach()
 
 foreach(t gate_table_rows gate_forged_rows gate_out_of_range driver_without_writes plan caps optional_reads

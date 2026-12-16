@@ -446,12 +446,15 @@ static void test_match_real_list(void)
     CHECK(r.chosen.drv == &spk_drv_soundcore);
     CHECK_EQ(r.n_probe, 0);
 
-    /* Only another model of the family: the earbuds driver as a candidate, on that service. */
+    /* Only another model of the family: the speaker-family probe, then the earbuds driver as a
+     * candidate, both on that service. */
     id.n_uuid = 1;
     spk_registry_select(spk_drivers, spk_drivers_n, &id, &r);
     CHECK(r.chosen.drv == NULL);
-    CHECK_EQ(r.n_probe, 1);
-    CHECK(r.probe[0].drv == E && r.probe[0].rule->probe);
+    CHECK_EQ(r.n_probe, 2);
+    CHECK(r.probe[1].drv == E && r.probe[1].rule->probe);
+    CHECK(memcmp(r.probe[1].uuid_be, other, 16) == 0);
+    CHECK(r.probe[0].drv != E && r.probe[0].rule->probe);
     CHECK(memcmp(r.probe[0].uuid_be, other, 16) == 0);
     CHECK(spk_registry_match(spk_drivers, spk_drivers_n, &id, NULL) == NULL);
 

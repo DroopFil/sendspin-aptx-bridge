@@ -11,6 +11,7 @@ set(srcs)
 if(CONFIG_SPEAKER_CTL)
     list(APPEND srcs "spk_util.c" "spk_frame_mcl.c" "spk_link.c" "spk_set.c" "spk_registry.c" "spk_ident.c"
                      "drivers/spk_drv_soundcore.c" "drivers/spk_drv_soundcore_earbuds.c"
+                     "drivers/spk_drv_soundcore_boom.c"
                      "drivers/spk_driver_list.c"
                      "spk_tr_rfcomm.c" "speaker_ctl.c" "spk_console.c" "spk_sdp.c")
 endif()

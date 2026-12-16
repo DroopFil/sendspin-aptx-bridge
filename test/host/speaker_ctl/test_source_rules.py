@@ -18,7 +18,7 @@ import unittest
 
 ROOT = None
 
-BRAND = re.compile(r"soundcore|motion\+|a3116|a3947|liberty|anker|gaia|0cf12d31|0x0c,\s*0xf1,\s*0x2d,\s*0x31", re.IGNORECASE)
+BRAND = re.compile(r"soundcore|motion\+|a3116|a3947|liberty|boom|a3118|a3129|anker|gaia|0cf12d31|0x0c,\s*0xf1,\s*0x2d,\s*0x31", re.IGNORECASE)
 SOURCE_EXT = (".c", ".h", ".txt", ".cmake", ".py", ".md", "Kconfig")
 
 
