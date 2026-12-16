@@ -209,6 +209,22 @@ target_include_directories(rcv_core_host PUBLIC
 target_link_libraries(rcv_core_host PUBLIC ota_core_host)
 target_compile_options(rcv_core_host PRIVATE -Wall -Wextra -Werror)
 
+# components/coex_policy: the pure logic of the coexistence policy
+# (decision, estimates, classification, state machine, controller). The
+# radio part and the glue are target-only. The logic's files are listed in
+# coex_policy_logic.cmake, shared with the component.
+include("${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_logic.cmake")
+set(coex_policy_logic_host_srcs ${COEX_POLICY_LOGIC_SRCS})
+list(TRANSFORM coex_policy_logic_host_srcs PREPEND "${FIRMWARE_COMPONENTS_DIR}/coex_policy/")
+add_library(coex_policy_host STATIC
+    ${coex_policy_logic_host_srcs}
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_valve.c"
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_text.c"
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_trace.c")
+target_include_directories(coex_policy_host PUBLIC
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy")
+target_compile_options(coex_policy_host PRIVATE -Wall -Wextra -Werror)
+
 # --- Test groups --------------------------------------------------------------
 
 add_subdirectory(freeaptx)
@@ -219,6 +235,7 @@ add_subdirectory(speaker_ctl)
 add_subdirectory(tools)
 add_subdirectory(ldac)
 add_subdirectory(ota)
+add_subdirectory(coex_policy)
 add_subdirectory(board_modem)
 add_subdirectory(flac_stream)
 add_subdirectory(fastaead)
