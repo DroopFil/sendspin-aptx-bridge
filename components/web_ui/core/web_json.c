@@ -756,6 +756,335 @@ web_set_result_t web_parse_choose(const char *body, size_t len, uint8_t addr[6])
     return WEB_SET_OK;
 }
 
+/* --- GET/POST /api/speaker/ctl ------------------------------------------- */
+
+static const char *const k_spk_cap_names[WEB_SPK_CAPS] = {
+    "model", "firmware", "battery", "volume", "eq_preset", "eq_curve", "hq_codec", "firmware2", "noise_mode",
+};
+
+const char *web_spk_cap_name(unsigned cap)
+{
+    return cap < WEB_SPK_CAPS ? k_spk_cap_names[cap] : NULL;
+}
+
+static const char *spk_query_name(unsigned q)
+{
+    switch (q) {
+    case WEB_SPK_Q_NONE: return "none";
+    case WEB_SPK_Q_OK: return "ok";
+    case WEB_SPK_Q_NO_DRIVER: return "no-driver";
+    case WEB_SPK_Q_NO_SERVICE: return "no-service";
+    case WEB_SPK_Q_TIMEOUT: return "timeout";
+    case WEB_SPK_Q_NO_LINK: return "no-link";
+    case WEB_SPK_Q_IDENTIFYING: return "identifying";
+    default: return "failed";
+    }
+}
+
+static void put_age(web_jb_t *b, uint32_t age_s)
+{
+    if (age_s == WEB_SPK_AGE_NONE) {
+        web_jb_raw(b, "null");
+    } else {
+        web_jb_raw(b, "%" PRIu32, age_s);
+    }
+}
+
+static void put_i16_list(web_jb_t *b, const int16_t *v, unsigned n)
+{
+    web_jb_raw(b, "[");
+    for (unsigned i = 0; i < n; i++) {
+        web_jb_raw(b, "%s%d", i ? "," : "", v[i]);
+    }
+    web_jb_raw(b, "]");
+}
+
+static void spk_value(web_jb_t *b, unsigned c, const web_spk_value_t *v)
+{
+    web_jb_raw(b, "{\"v\":");
+    if (c == WEB_SPK_MODEL || c == WEB_SPK_FIRMWARE || c == WEB_SPK_FIRMWARE2) {
+        web_jb_str(b, v->text);
+    } else if (c == WEB_SPK_BATTERY) {
+        web_jb_raw(b, "[");
+        for (unsigned i = 0; i < v->n_cells && i < WEB_SPK_CELLS_MAX; i++) {
+            web_jb_raw(b, "%s{\"cell\":", i ? "," : "");
+            web_jb_str(b, str_or(v->cells[i].name, "?"));
+            web_jb_raw(b, ",\"pct\":%u", (unsigned)v->cells[i].percent);
+            if (v->cells[i].charging >= 0) {
+                web_jb_raw(b, ",\"charging\":%s", bool_s(v->cells[i].charging > 0));
+            }
+            web_jb_raw(b, "}");
+        }
+        web_jb_raw(b, "]");
+    } else if (c == WEB_SPK_EQ_CURVE) {
+        put_i16_list(b, v->list, v->n < WEB_SPK_BANDS_MAX ? v->n : WEB_SPK_BANDS_MAX);
+    } else {
+        web_jb_raw(b, "%d", v->v);
+    }
+    if (v->has_range) {
+        web_jb_raw(b, ",\"min\":%d,\"max\":%d", v->min, v->max);
+    }
+    if (v->name != NULL) {
+        web_jb_raw(b, ",\"name\":");
+        web_jb_str(b, v->name);
+    }
+    web_jb_raw(b, ",\"age\":");
+    put_age(b, v->age_s);
+    web_jb_raw(b, "}");
+}
+
+static void spk_setting(web_jb_t *b, const web_spk_setting_t *s)
+{
+    if (s->kind == WEB_SPK_KIND_CHOICE) {
+        web_jb_raw(b, "{\"kind\":\"choice\",\"choices\":[");
+        const unsigned n = s->n_choices < WEB_SPK_CHOICES_MAX ? s->n_choices : WEB_SPK_CHOICES_MAX;
+        for (unsigned i = 0; i < n; i++) {
+            web_jb_raw(b, "%s{\"id\":%d,\"name\":", i ? "," : "", s->choices[i].id);
+            web_jb_str(b, s->choices[i].name);
+            web_jb_raw(b, "}");
+        }
+        web_jb_raw(b, "]%s}", s->restarts ? ",\"restarts\":true" : "");
+        return;
+    }
+    const bool bands = s->kind == WEB_SPK_KIND_BANDS;
+    web_jb_raw(b, "{\"kind\":\"%s\"", bands ? "bands" : "int");
+    if (bands) {
+        const unsigned n = s->n_bands < WEB_SPK_BANDS_MAX ? s->n_bands : WEB_SPK_BANDS_MAX;
+        web_jb_raw(b, ",\"hz\":[");
+        for (unsigned i = 0; i < n; i++) {
+            web_jb_raw(b, "%s%u", i ? "," : "", (unsigned)s->band_hz[i]);
+        }
+        web_jb_raw(b, "]");
+    }
+    web_jb_raw(b, ",\"min\":%d,\"max\":%d,\"step\":%d,\"unit\":", s->min, s->max, s->step);
+    if (bands) {
+        web_jb_str(b, "dB/10");   /* the interface's unit of a gain */
+    } else {
+        web_jb_str(b, s->unit);
+    }
+    web_jb_raw(b, "%s}", s->restarts ? ",\"restarts\":true" : "");
+}
+
+size_t web_json_spkctl(const web_spkctl_t *s, char *buf, size_t cap)
+{
+    web_jb_t b;
+    web_jb_init(&b, buf, cap);
+    if (!s->compiled) {
+        web_jb_raw(&b, "{\"compiled\":false}");
+        return b.overflow ? 0 : b.len;
+    }
+    web_jb_raw(&b, "{\"compiled\":true,\"writes\":%s,\"link\":%s,\"driver\":", bool_s(s->writes), bool_s(s->link_up));
+    if (s->driver != NULL && s->driver[0] != '\0') {
+        web_jb_str(&b, s->driver);
+    } else {
+        web_jb_raw(&b, "null");
+    }
+    web_jb_raw(&b, ",\"query\":{\"result\":\"%s\",\"running\":%s,\"age\":", spk_query_name(s->query),
+               bool_s(s->query_running));
+    put_age(&b, s->query_age_s);
+    web_jb_raw(&b, "},\"refresh_s\":%" PRIu32 ",\"caps\":{", s->refresh_s);
+    bool first = true;
+    for (unsigned c = 0; c < WEB_SPK_CAPS; c++) {
+        if (s->cap[c].valid) {
+            web_jb_raw(&b, "%s\"%s\":", first ? "" : ",", k_spk_cap_names[c]);
+            spk_value(&b, c, &s->cap[c]);
+            first = false;
+        }
+    }
+    web_jb_raw(&b, "},\"set\":{");
+    first = true;
+    for (unsigned c = 0; c < WEB_SPK_CAPS; c++) {
+        const unsigned k = s->set[c].kind;
+        if (k == WEB_SPK_KIND_INT || k == WEB_SPK_KIND_CHOICE || k == WEB_SPK_KIND_BANDS) {
+            web_jb_raw(&b, "%s\"%s\":", first ? "" : ",", k_spk_cap_names[c]);
+            spk_setting(&b, &s->set[c]);
+            first = false;
+        }
+    }
+    web_jb_raw(&b, "},\"last\":");
+    if (s->has_last && s->last_cap < WEB_SPK_CAPS) {
+        web_jb_raw(&b, "{\"cap\":\"%s\",\"result\":", k_spk_cap_names[s->last_cap]);
+        web_jb_str(&b, s->last_pending ? "pending" : str_or(s->last_result, "?"));
+        if (!s->last_pending && s->last_reason != NULL) {
+            web_jb_raw(&b, ",\"reason\":");
+            web_jb_str(&b, s->last_reason);
+        }
+        web_jb_raw(&b, ",\"age\":");
+        put_age(&b, s->last_age_s);
+        web_jb_raw(&b, "}}");
+    } else {
+        web_jb_raw(&b, "null}");
+    }
+    return b.overflow ? 0 : b.len;
+}
+
+static bool in_steps(const web_spk_setting_t *s, int16_t v)
+{
+    return s->step >= 1 && s->min <= s->max && v >= s->min && v <= s->max && (v - s->min) % s->step == 0;
+}
+
+bool web_spk_check(const web_spk_setting_t *s, const web_spk_req_t *r)
+{
+    if (s == NULL || r == NULL) {
+        return false;
+    }
+    switch (s->kind) {
+    case WEB_SPK_KIND_INT:
+        return r->n == 1 && in_steps(s, r->v[0]);
+    case WEB_SPK_KIND_CHOICE:
+        if (r->n != 1) {
+            return false;
+        }
+        for (unsigned i = 0; i < s->n_choices && i < WEB_SPK_CHOICES_MAX; i++) {
+            if (s->choices[i].id == r->v[0]) {
+                return true;
+            }
+        }
+        return false;
+    case WEB_SPK_KIND_BANDS:
+        if (s->n_bands == 0 || s->n_bands > WEB_SPK_BANDS_MAX || r->n != s->n_bands) {
+            return false;
+        }
+        for (unsigned i = 0; i < r->n; i++) {
+            if (!in_steps(s, r->v[i])) {
+                return false;
+            }
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* A JSON integer (no fraction, no exponent, no leading zero) within int16_t. */
+static bool take_i16(cur_t *c, int16_t *out)
+{
+    skip_ws(c);
+    const char *p = c->p;
+    const bool neg = p < c->end && *p == '-';
+    if (neg) {
+        p++;
+    }
+    const char *d0 = p;
+    int32_t v = 0;
+    while (p < c->end && *p >= '0' && *p <= '9') {
+        v = v * 10 + (*p - '0');
+        if (v > 32768) {
+            return false;
+        }
+        p++;
+    }
+    if (p == d0 || (*d0 == '0' && p - d0 > 1) || (p < c->end && (*p == '.' || *p == 'e' || *p == 'E'))) {
+        return false;
+    }
+    v = neg ? -v : v;
+    if (v < INT16_MIN || v > INT16_MAX) {
+        return false;
+    }
+    *out = (int16_t)v;
+    c->p = p;
+    return true;
+}
+
+/* An integer, or a list of at most WEB_SPK_BANDS_MAX integers. */
+static bool take_spk_value(cur_t *c, web_spk_req_t *r, bool *list)
+{
+    *list = take(c, '[');
+    if (!*list) {
+        r->n = 1;
+        return take_i16(c, &r->v[0]);
+    }
+    if (take(c, ']')) {
+        return true;
+    }
+    for (;;) {
+        if (r->n >= WEB_SPK_BANDS_MAX || !take_i16(c, &r->v[r->n])) {
+            return false;
+        }
+        r->n++;
+        if (take(c, ']')) {
+            return true;
+        }
+        if (!take(c, ',')) {
+            return false;
+        }
+    }
+}
+
+web_spk_req_result_t web_parse_spk_set(const char *body, size_t len, const web_spk_setting_t set[WEB_SPK_CAPS],
+                                       web_spk_req_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!body_ok(body, len)) {
+        return WEB_SPK_REQ_BAD_JSON;
+    }
+    cur_t c = { body, body + len };
+    char name[16] = "";
+    web_spk_req_t r;
+    memset(&r, 0, sizeof(r));
+    bool got_cap = false, got_value = false, list = false, value_ok = false;
+    if (!take(&c, '{')) {
+        return WEB_SPK_REQ_BAD_JSON;
+    }
+    for (int m = 0; m < 2; m++) {
+        char key[8];
+        if ((m == 1 && !take(&c, ',')) || !take_str(&c, key, sizeof(key)) || !take(&c, ':')) {
+            return WEB_SPK_REQ_BAD_JSON;
+        }
+        if (strcmp(key, "cap") == 0 && !got_cap) {
+            if (!take_str(&c, name, sizeof(name))) {
+                return WEB_SPK_REQ_BAD_JSON;
+            }
+            got_cap = true;
+        } else if (strcmp(key, "value") == 0 && !got_value) {
+            value_ok = take_spk_value(&c, &r, &list);
+            if (!value_ok) {
+                break;   /* refused below, once the capability is known to be one */
+            }
+            got_value = true;
+        } else {
+            return WEB_SPK_REQ_BAD_JSON;
+        }
+    }
+    if (value_ok && (!take(&c, '}') || !at_end(&c))) {
+        return WEB_SPK_REQ_BAD_JSON;
+    }
+    unsigned cap = WEB_SPK_CAPS;
+    for (unsigned i = 0; i < WEB_SPK_CAPS; i++) {
+        if (got_cap && strcmp(name, k_spk_cap_names[i]) == 0) {
+            cap = i;
+        }
+    }
+    if (!got_cap) {
+        return WEB_SPK_REQ_BAD_VALUE;   /* the value came first and was not one */
+    }
+    if (cap == WEB_SPK_CAPS) {
+        return WEB_SPK_REQ_UNKNOWN_CAP;
+    }
+    const web_spk_setting_t *s = &set[cap];
+    if (s->kind != WEB_SPK_KIND_INT && s->kind != WEB_SPK_KIND_CHOICE && s->kind != WEB_SPK_KIND_BANDS) {
+        return WEB_SPK_REQ_NOT_SETTABLE;
+    }
+    if (!value_ok || list != (s->kind == WEB_SPK_KIND_BANDS) || !web_spk_check(s, &r)) {
+        return WEB_SPK_REQ_BAD_VALUE;
+    }
+    r.cap = (uint8_t)cap;
+    *out = r;
+    return WEB_SPK_REQ_OK;
+}
+
+const char *web_spk_req_text(web_spk_req_result_t r)
+{
+    switch (r) {
+    case WEB_SPK_REQ_OK: return "ok";
+    case WEB_SPK_REQ_BAD_JSON: return "the body must be {\"cap\":\"..\",\"value\":..}";
+    case WEB_SPK_REQ_UNKNOWN_CAP: return "not a speaker capability this page knows";
+    case WEB_SPK_REQ_NOT_SETTABLE: return "the speaker's driver describes no such setting (or no speaker is identified yet)";
+    case WEB_SPK_REQ_BAD_VALUE: return "the value is outside what the speaker's driver describes";
+    default: return "?";
+    }
+}
+
 /* --- Requests with secrets ---------------------------------------------- */
 
 /* Members of a flat object of strings, each named in f; unknown, repeated

@@ -36,6 +36,19 @@ foreach(t speaker_full speaker_unknown speaker_truncation codec_why search_doc s
     add_test(NAME web_ui.${t} COMMAND test_web_speaker ${t})
 endforeach()
 
+# The speaker's own settings (GET and POST /api/speaker/ctl, web_json.c):
+# the document for two differently shaped descriptions, its truncation, the
+# image without speaker control, and a write checked against the description.
+add_executable(test_web_spkctl test_web_spkctl.c
+    "${FIRMWARE_COMPONENTS_DIR}/web_ui/core/web_json.c")
+target_include_directories(test_web_spkctl PRIVATE "${FIRMWARE_COMPONENTS_DIR}/web_ui/core"
+    "${FIRMWARE_COMPONENTS_DIR}/bt_source/include")
+target_link_libraries(test_web_spkctl PRIVATE config_host)
+target_compile_options(test_web_spkctl PRIVATE ${HOST_COMPONENT_WARNINGS})
+foreach(t doc_nine doc_five not_compiled truncation check parse_nine parse_five codec_mode)
+    add_test(NAME web_ui.spkctl_${t} COMMAND test_web_spkctl ${t})
+endforeach()
+
 # The page's access check (the Basic password and the decision), the
 # requests that carry secrets, the settings of the configuration part, and
 # the configuration document, which must never hold a secret (web_json.c).

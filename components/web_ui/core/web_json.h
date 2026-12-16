@@ -220,6 +220,142 @@ web_set_result_t web_parse_search(const char *body, size_t len, bool *force);
 /* {"addr":"aa:bb:cc:dd:ee:ff"} (either case). */
 web_set_result_t web_parse_choose(const char *body, size_t len, uint8_t addr[6]);
 
+/* --- GET/POST /api/speaker/ctl: the speaker's own settings ---------------- */
+
+/*
+ * What the speaker control channel has read from the speaker and what its
+ * driver says may be set, for a page that knows no model: every bound,
+ * choice and band comes from the driver's description. The serial number
+ * the speaker may report is not part of it: the page shows no identifier
+ * beyond the model and the firmware version.
+ */
+enum {
+    WEB_SPK_MODEL = 0,     /* text */
+    WEB_SPK_FIRMWARE,      /* text */
+    WEB_SPK_BATTERY,       /* cells: one per battery (the speaker's, or left, right and case), percent */
+    WEB_SPK_VOLUME,        /* integer, the speaker's own steps */
+    WEB_SPK_EQ_PRESET,     /* integer, a preset id */
+    WEB_SPK_EQ_CURVE,      /* list, gain per band in tenths of a dB */
+    WEB_SPK_HQ_CODEC,      /* integer, the speaker's own codec mode (a choice id) */
+    WEB_SPK_FIRMWARE2,     /* text: a second firmware version (a device of two parts) */
+    WEB_SPK_NOISE_MODE,    /* integer, noise control (a choice id) */
+    WEB_SPK_CAPS
+};
+
+#define WEB_SPK_TEXT_MAX    20      /* the speaker component's longest text value */
+#define WEB_SPK_BANDS_MAX   12      /* ... and longest list */
+#define WEB_SPK_CHOICES_MAX 16
+#define WEB_SPK_CELLS_MAX   4       /* the speaker component's most batteries */
+#define WEB_SPK_AGE_NONE    UINT32_MAX
+
+typedef enum {
+    WEB_SPK_KIND_NONE = 0,  /* not settable */
+    WEB_SPK_KIND_INT,       /* one integer in min..max, min plus a multiple of step */
+    WEB_SPK_KIND_CHOICE,    /* one id out of choices */
+    WEB_SPK_KIND_BANDS,     /* n_bands gains in tenths of a dB, each in min..max, min plus a multiple of step */
+} web_spk_kind_t;
+
+typedef struct {
+    int16_t     id;
+    const char *name;
+} web_spk_choice_t;
+
+typedef struct {
+    uint8_t          kind;              /* web_spk_kind_t */
+    bool             restarts;          /* applying it restarts the speaker or drops its links */
+    int16_t          min, max, step;    /* INT, BANDS; step >= 1 */
+    const char      *unit;              /* INT: for display; NULL none */
+    uint8_t          n_choices;
+    web_spk_choice_t choices[WEB_SPK_CHOICES_MAX];
+    uint8_t          n_bands;
+    uint16_t         band_hz[WEB_SPK_BANDS_MAX];
+} web_spk_setting_t;
+
+typedef struct {
+    bool        valid;
+    uint32_t    age_s;                  /* since the last read that returned it; WEB_SPK_AGE_NONE unknown */
+    int16_t     v, min, max;            /* integer capabilities; min and max with has_range */
+    bool        has_range;
+    const char *name;                   /* the value's name (a preset); NULL none */
+    char        text[WEB_SPK_TEXT_MAX]; /* text capabilities */
+    uint8_t     n;                      /* list capabilities */
+    int16_t     list[WEB_SPK_BANDS_MAX];
+    uint8_t     n_cells;                /* the battery */
+    struct {
+        const char *name;               /* "battery" (the only one), "left", "right", "case" */
+        uint8_t     percent;
+        int8_t      charging;           /* -1 unknown, 0 no, 1 yes */
+    } cells[WEB_SPK_CELLS_MAX];
+} web_spk_value_t;
+
+/* The last query's outcome on the current link. */
+typedef enum {
+    WEB_SPK_Q_NONE = 0,     /* none yet */
+    WEB_SPK_Q_OK,
+    WEB_SPK_Q_NO_DRIVER,    /* no driver matched the speaker: no control */
+    WEB_SPK_Q_NO_SERVICE,   /* the driver's control service was not found */
+    WEB_SPK_Q_TIMEOUT,      /* no reply */
+    WEB_SPK_Q_NO_LINK,
+    WEB_SPK_Q_FAILED,
+    WEB_SPK_Q_IDENTIFYING,  /* the speaker is not identified yet: asked again soon */
+} web_spk_query_t;
+
+typedef struct {
+    bool        compiled;           /* speaker control is in this image; nothing else is written without it */
+    bool        writes;             /* the image has the drivers' write rows */
+    bool        link_up;
+    const char *driver;             /* the chosen driver; NULL or "" none (yet) */
+    uint8_t     query;              /* web_spk_query_t */
+    bool        query_running;
+    uint32_t    query_age_s;        /* WEB_SPK_AGE_NONE: none yet */
+    uint32_t    refresh_s;          /* the periodic refresh's interval */
+    web_spk_value_t   cap[WEB_SPK_CAPS];
+    web_spk_setting_t set[WEB_SPK_CAPS];
+    /* The last write of the page on this link. */
+    bool        has_last;
+    uint8_t     last_cap;           /* WEB_SPK_* */
+    bool        last_pending;       /* queued or running: no result yet */
+    const char *last_result;        /* "confirmed", "refused", "restarting", ... (the speaker component's names) */
+    const char *last_reason;        /* "blocked": the driver's reason; NULL none */
+    uint32_t    last_age_s;         /* since the result (since the request while pending) */
+} web_spkctl_t;
+
+/* "model", "firmware", "battery", "volume", "eq_preset", "eq_curve", "hq_codec", "firmware2", "noise_mode"; NULL
+ * otherwise. */
+const char *web_spk_cap_name(unsigned cap);
+
+/* Same contract as web_json_state(). Without compiled the document is {"compiled":false}. */
+size_t web_json_spkctl(const web_spkctl_t *s, char *buf, size_t cap);
+
+/* A write of the page: INT and CHOICE one value, BANDS one gain per band. */
+typedef struct {
+    uint8_t cap;                         /* WEB_SPK_* */
+    uint8_t n;
+    int16_t v[WEB_SPK_BANDS_MAX];
+} web_spk_req_t;
+
+typedef enum {
+    WEB_SPK_REQ_OK = 0,
+    WEB_SPK_REQ_BAD_JSON,       /* not {"cap":"..","value":..} */
+    WEB_SPK_REQ_UNKNOWN_CAP,    /* not a capability the page knows */
+    WEB_SPK_REQ_NOT_SETTABLE,   /* the driver describes no setting for it (or no speaker is identified) */
+    WEB_SPK_REQ_BAD_VALUE,      /* not a value the description allows */
+} web_spk_req_result_t;
+
+/* True when r fits s: count, range, step, or one of the choices. */
+bool web_spk_check(const web_spk_setting_t *s, const web_spk_req_t *r);
+
+/*
+ * Parses {"cap":"eq_preset","value":255}, {"cap":"volume","value":9} or
+ * {"cap":"eq_curve","value":[-60,-30,0,...]} (gains in tenths of a dB),
+ * members in either order, and checks the value against set[cap], the
+ * driver's description at the time of the request. Integers only, within the
+ * range of int16_t; on a refusal out is zero.
+ */
+web_spk_req_result_t web_parse_spk_set(const char *body, size_t len, const web_spk_setting_t set[WEB_SPK_CAPS],
+                                       web_spk_req_t *out);
+const char *web_spk_req_text(web_spk_req_result_t r);
+
 /* --- POST /api/wifi, /api/key, /api/ap_key: secrets ---------------------- */
 
 /*
