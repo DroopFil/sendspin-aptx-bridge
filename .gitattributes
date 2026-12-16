@@ -1,0 +1,17 @@
+# Bytes the build checks or applies verbatim: no line-end conversion on any
+# clone, whatever its core.autocrlf or core.eol says.
+
+# Patch hunks must match the bytes of the files they are applied to.
+*.patch -text
+# Hash lists are read line by line by CMake and by sha256sum -c.
+*.sha256 -text
+# Vendored libraries are compared byte for byte with their pinned upstream commits.
+components/freeaptx/libfreeaptx/** -text
+components/ldac/libldac/** -text
+# LDAC port files are checked against the vendored originals and their notice text.
+components/ldac/port/** -text
+# Recorded controller decisions are compared byte for byte with the replay output.
+test/host/coex_policy/reference/** -text
+# Scripts run by their shebang: a CR at the line end breaks the interpreter line and shell options.
+*.sh text eol=lf
+*.py text eol=lf
