@@ -1,5 +1,7 @@
 /*
  * bt_source: Bluetooth bring-up, connection manager, stream control, AVRCP.
+ * This file holds the task and the connection manager; the list of files
+ * is at the end of this comment.
  *
  * Every Bluedroid callback copies what it needs into a message for the
  * bt_source task; that task alone owns the state below, calls the stack's
@@ -20,16 +22,35 @@
  *
  * Codec preference and stream endpoints: the stack takes the lowest matching
  * SEID when we initiate, so the codecs the preference allows are registered
- * best first (aptX HD, aptX) and every remaining SEID carries SBC:
- *   auto, aptxhd   aptX HD, aptX, SBC
+ * best first and every remaining SEID carries SBC. There are two SEIDs for
+ * vendor codecs (the last one always carries SBC):
+ *   auto, ldac     LDAC, aptX HD, SBC (as long as both may be present)
+ *   aptxhd         aptX HD, aptX, SBC
  *   aptx           aptX, SBC, SBC
  *   sbc            SBC, SBC, SBC
- * A codec the preference excludes is not registered at all, so a speaker
- * that opens the connection itself cannot pick it either. Every endpoint
- * offers the pipe's sampling rate only (44.1 or 48 kHz): the pipeline does
- * not resample, so a configuration at another rate would play at the wrong
- * speed. A pipe at a new rate therefore needs new endpoints, which the stack
- * only takes without a link: the link is dropped and connected again. Every SEID is
+ * (without CODEC_LDAC, auto and ldac rank as aptxhd.) A codec the
+ * preference excludes is not registered at all, so a speaker that opens the
+ * connection itself cannot pick it either.
+ *
+ * Probe: the stack shows a speaker's vendor codec only on a link opened
+ * with a local endpoint of that codec registered. With three vendor codecs
+ * for two SEIDs, the endpoints are chosen from what is known of the speaker
+ * (codec_select_endpoints(): known-absent codecs are left out), and what a
+ * link shows is kept per speaker in NVS (bts.rec). A link that ends on a codec
+ * below one whose presence is unknown is reconnected once with the next
+ * selection (codec_link_target()); each codec is probed once per speaker,
+ * build and rate. Every endpoint offers the base rate (the "rate" setting,
+ * 44.1 or 48 kHz): the pipeline
+ * does not resample, so a configuration at another rate would play at the
+ * wrong speed. A new base rate therefore needs new endpoints, which the
+ * stack only takes without a link: the link is dropped and connected again
+ * (bt_source_set_base_rate()). The LDAC endpoint may list further rates
+ * (88.2, 96 kHz; bt_source_set_ldac_rates()): the link then runs at the
+ * rate the configuration names, the base rate or one of those, and
+ * bt_source_request_rate() moves a live LDAC link to another of them
+ * through the codec switch path (stream suspended, the same codec at the
+ * new rate asked for with esp_a2d_source_set_pref_mcc()). The application
+ * keeps the pipe at the link's rate. Every SEID is
  * registered explicitly: the stack pre-fills unregistered ones with its
  * default SBC endpoint, which offers configurations our encoder does not
  * implement.
@@ -37,9 +58,36 @@
  * link goes through esp_a2d_source_set_pref_mcc() with the stream suspended,
  * and the endpoints follow at the next disconnect. A codec whose endpoint was
  * missing when the link was opened is reached by reconnecting instead.
+ *
+ * Link policy (CONFIG_BT_SOURCE_LINK_POLICY, a build with the coexistence
+ * policy only; decisions in bt_conn_policy.c): the LDAC level limit of the
+ * radio policy, the radio facts and the speaker's record it uses, the
+ * reconnect of a link the speaker opened and left slave, page scan off
+ * while the target is paged, and shorter, rarer, gated pages toward an
+ * absent speaker. Without it none of this code exists.
+ *
+ * Stand-in link (CONFIG_BT_SOURCE_STANDIN, development images): with no
+ * link up, an LDAC 96 kHz link is played through the same state machine
+ * steps without the stack, its packets counted instead of sent (see
+ * bts_standin_enter()).
+ *
+ * Files of the bt_source task (state, messages and the functions they share
+ * in bt_source_int.h):
+ *   bt_source.c          the task, the connection manager, the A2DP and GAP
+ *                        events, the stack's callbacks, bt_source_init()
+ *   bt_src_api.c         the API messages (bts_on_api()) and the API
+ *                        functions that only post one; the statistics getter
+ *   bt_src_codec.c       codec preference, endpoints, the codec of a live
+ *                        link and the speaker's stored codec record
+ *   bt_src_enc.c         encoder, stream start and stop, pipe, base rate,
+ *                        LDAC rates and levels, rate requests
+ *   bt_src_disc.c        inquiry, the device search for display, bonds
+ *   bt_src_avrc.c        AVRCP
+ *   bt_src_lp.c          link policy glue (CONFIG_BT_SOURCE_LINK_POLICY)
+ *   bt_src_standin.c     stand-in link (CONFIG_BT_SOURCE_STANDIN)
+ * The stream task itself is bt_stream.c, the link settings bt_link.c.
  */
 
-#include <ctype.h>
 #include <inttypes.h>
 #include <string.h>
 
@@ -48,261 +96,54 @@
 #include "esp_bt.h"
 #include "esp_bt_device.h"
 #include "esp_bt_main.h"
-#include "esp_coexist.h"
 #include "esp_gap_bt_api.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "bt_media_retry.h"
+#include "codec_area.h"
+#include "codec_sbc_tune.h"
 #include "bt_source_priv.h"
+#include "bt_source_int.h"
+#if CONFIG_BT_SOURCE_LINK_POLICY
+#include "bt_conn_policy.h"
+#endif
 
 static const char *TAG = "bt_source";
 
-#define TASK_STACK          4096
-#define TASK_PRIO           8
-#define TASK_CORE           0
-#define QUEUE_LEN           24
-#define TICK_MS             100
-
-#define BACKOFF_MIN_MS      2000
-#define BACKOFF_MAX_MS      30000
-#define INQUIRY_LEN         10        /* x 1.28 s */
-#define INQUIRY_PAUSE_MS    5000
-#define MEDIA_START_DELAY_MS 300
-#define MEDIA_TIMEOUT_MS    5000
-#define START_FAILS_RECONNECT 8
-#define RSSI_PERIOD_MS      5000
-#define AUTH_FAILS_UNBOND   3
-#define PAGING_TIMEOUT_MS   45000     /* no connection result at all: start over */
-#define STALL_MS            3000      /* stream running, nothing accepted by the stack */
-#define BOOT_PAGE_DELAY_MS  4000      /* give a speaker that lost us a chance to reconnect first */
-#define INCOMING_GRACE_MS   10000     /* the speaker's own connection is coming up: do not page */
-
-/* AVRCP transaction labels */
-#define TL_GET_CAPS         0
-#define TL_RN_VOLUME        1
-#define TL_SET_VOLUME       2
-
-typedef enum {
-    M_IDLE = 0,       /* nothing to connect to */
-    M_WAIT,           /* waiting until next_try_us */
-    M_INQUIRY,
-    M_PAGING,         /* connect issued or incoming connection in progress */
-    M_CONNECTED,
-    M_DISCONNECTING,
-} mstate_t;
-
-typedef enum {
-    MEDIA_IDLE = 0,
-    MEDIA_STARTING,
-    MEDIA_STARTED,
-    MEDIA_STOPPING,
-} media_t;
-
-typedef enum {
-    MSG_A2D = 0,
-    MSG_AVRC_CT,
-    MSG_AVRC_TG,
-    MSG_DISC_RES,
-    MSG_DISC_STATE,
-    MSG_AUTH,
-    MSG_SNK_CAPS,
-    MSG_SET_TARGET,
-    MSG_SCAN,
-    MSG_PAIRING,
-    MSG_DISCONNECT,
-    MSG_STREAM,
-    MSG_CODEC_PREF,
-    MSG_ACL,
-    MSG_LINK_CFG,
-    MSG_LINK_INFO,
-    MSG_PIPE,
-} msg_type_t;
-
-/* The AVRCP controller events bt_source handles, reduced to the fields it
- * reads. The stack's own parameter union is sized for its largest event
- * (metadata and player-application responses), several hundred bytes, and
- * every slot of the task queue would pay for it in internal RAM. */
-typedef struct {
-    esp_avrc_conn_hdl_t conn_hdl;
-    bool connected;            /* CONNECTION_STATE */
-    uint32_t feat_mask;        /* REMOTE_FEATURES */
-    uint16_t tg_feat_flag;
-    esp_avrc_rn_evt_cap_mask_t evt_set; /* GET_RN_CAPABILITIES_RSP */
-    uint8_t event_id;          /* CHANGE_NOTIFY */
-    uint8_t volume;            /* CHANGE_NOTIFY (volume), SET_ABSOLUTE_VOLUME_RSP */
-} avrc_ct_msg_t;
-
-typedef struct {
-    msg_type_t type;
-    int event;
-    union {
-        esp_a2d_cb_param_t a2d;
-        avrc_ct_msg_t ct;
-        esp_avrc_tg_cb_param_t tg;
-        struct {
-            uint8_t bda[6];
-            char name[BT_SOURCE_NAME_MAX];
-            int8_t rssi;
-            uint32_t cod;
-        } disc;
-        struct {
-            uint8_t bda[6];
-            int stat;
-        } auth;
-        struct {
-            uint8_t bda[6];
-            bool up;
-        } acl;
-        struct {
-            bool has_aptx;
-            bool has_aptx_hd;
-            bool has_sbc;
-        } caps;
-        struct {
-            uint8_t addr[6];
-            bool has_addr;
-            char name[BT_SOURCE_NAME_MAX];
-        } target;
-        uint32_t u32;
-        bool b;
-        audio_pipe_t *pipe;
-    };
-} msg_t;
-
-static struct {
-    QueueHandle_t q;
-    TaskHandle_t task;
-    portMUX_TYPE lock;            /* fields read by API functions from other tasks */
-    bt_source_event_cb_t event_cb;
-    void *event_ctx;
-
-    char device_name[BT_SOURCE_NAME_MAX];
-    char target_name[BT_SOURCE_NAME_MAX];
-    uint8_t target_addr[6];
-    bool target_addr_valid;
-    uint8_t mem_addr[6];          /* remembered from an inquiry (own NVS entry) */
-    bool mem_valid;
-    char mem_name[BT_SOURCE_NAME_MAX];
-    uint8_t found_addr[6];        /* inquiry hit being connected */
-    bool found_valid;
-    char found_name[BT_SOURCE_NAME_MAX];
-
-    mstate_t m;
-    media_t media;
-    bool a2d_ready;               /* profile up */
-    bool seps_dirty;              /* endpoints do not match the preference yet */
-    int seps_pending;             /* registrations in flight */
-    bt_source_codec_pref_t pref;
-    uint32_t rate;                /* sampling rate of the pipe; the endpoints offer it */
-    unsigned pipe_bits;           /* sample width of the pipe */
-    SemaphoreHandle_t pipe_done;  /* bt_source_set_pipe() waits on it */
-    const esp_a2d_mcc_t *seps[ESP_A2D_MAX_SEPS]; /* capability last registered per SEID */
-
-    int64_t next_try_us;
-    int64_t paging_since_us;
-    int64_t page_not_before_us;
-    uint32_t stall_pkts;          /* packets_sent at the last check */
-    int64_t stall_since_us;       /* last time packets_sent moved */   /* paging deferred until then (see start_attempt) */
-    uint32_t backoff_ms;
-    bool fast_retry;              /* reconnect right away (our own disconnect for a codec change) */
-
-    uint8_t peer[6];
-    bool peer_valid;
-    esp_a2d_conn_hdl_t conn;
-    uint16_t mtu;
-    bool peer_has_aptx;
-    bool peer_has_aptx_hd;
-
-    esp_a2d_mcc_t cfg_mcc;
-    bool cfg_valid;
-    esp_a2d_mcc_t enc_mcc;
-    const codec_ops_t *ops;
-    codec_enc_t *enc;
-    codec_plan_t plan;
-    uint16_t payload_max;
-    uint8_t sbc_bitpool;
-
-    bool want_stream;
-    int64_t next_start_us;
-    int64_t media_deadline_us;
-    int start_failures;
-    bool switch_pending;          /* codec switch waits for the stream to be suspended */
-    esp_a2d_mcc_t switch_mcc;
-    bool reconfig_pending;        /* set_pref_mcc in flight */
-
-    esp_avrc_conn_hdl_t avrc_hdl;
-    bool abs_vol;
-
-    int64_t next_rssi_us;
-    int8_t rssi;
-    bool rssi_valid;
-    int64_t discoverable_until_us;
-    int auth_fails;
-    uint8_t auth_fail_addr[6];
-    uint8_t seen[16][6];          /* devices already logged in this inquiry */
-    unsigned seen_n;
-
-    bt_source_state_t reported;
-    uint32_t connects, disconnects, connect_attempts;
-} m = {
+bt_src_t bts = {
     .lock = portMUX_INITIALIZER_UNLOCKED,
 };
 
 /* --- helpers ---------------------------------------------------------------- */
 
-#define BDA_FMT "%02x:%02x:%02x:%02x:%02x:%02x"
-#define BDA_ARG(a) (a)[0], (a)[1], (a)[2], (a)[3], (a)[4], (a)[5]
-
-static int64_t now_us(void)
+void bts_post(const msg_t *msg)
 {
-    return esp_timer_get_time();
-}
-
-static void post(const msg_t *msg)
-{
-    if (m.q == NULL || xQueueSend(m.q, msg, pdMS_TO_TICKS(50)) != pdTRUE) {
+    if (bts.q == NULL || xQueueSend(bts.q, msg, pdMS_TO_TICKS(50)) != pdTRUE) {
         ESP_LOGE(TAG, "event queue full, message %d/%d lost", msg->type, msg->event);
     }
 }
 
-static void emit(const bt_source_event_t *evt)
+void bts_emit(const bt_source_event_t *evt)
 {
-    if (m.event_cb != NULL) {
-        m.event_cb(evt, m.event_ctx);
+    if (bts.event_cb != NULL) {
+        bts.event_cb(evt, bts.event_ctx);
     }
 }
 
-static bool name_matches(const char *name, const char *pattern)
+bool bts_current_target(uint8_t out[6])
 {
-    if (pattern == NULL || pattern[0] == '\0' || name == NULL) {
-        return false;
-    }
-    size_t nl = strlen(name), pl = strlen(pattern);
-    for (size_t i = 0; i + pl <= nl; i++) {
-        size_t j = 0;
-        while (j < pl && tolower((unsigned char)name[i + j]) == tolower((unsigned char)pattern[j])) {
-            j++;
-        }
-        if (j == pl) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool current_target(uint8_t out[6])
-{
-    if (m.target_addr_valid) {
-        memcpy(out, m.target_addr, 6);
+    if (bts.target_addr_valid) {
+        memcpy(out, bts.target_addr, 6);
         return true;
     }
-    if (m.mem_valid) {
-        memcpy(out, m.mem_addr, 6);
+    if (bts.mem_valid) {
+        memcpy(out, bts.mem_addr, 6);
         return true;
     }
     return false;
@@ -329,437 +170,194 @@ static bool is_bonded(const uint8_t addr[6])
     return false;
 }
 
-static void log_bonded(void)
-{
-    int n = esp_bt_gap_get_bond_device_num();
-    esp_bd_addr_t list[8];
-    if (n > 8) {
-        n = 8;
-    }
-    if (n <= 0 || esp_bt_gap_get_bond_device_list(&n, list) != ESP_OK) {
-        ESP_LOGI(TAG, "no paired devices stored");
-        return;
-    }
-    for (int i = 0; i < n; i++) {
-        ESP_LOGI(TAG, "paired device %d: " BDA_FMT, i, BDA_ARG(list[i]));
-    }
-}
-
-static void mcc_hex(const esp_a2d_mcc_t *mcc, char *out, size_t cap)
-{
-    const uint8_t *b = (const uint8_t *)mcc;
-    size_t len = 1 + ESP_A2D_CIE_LEN_SBC;
-    if (mcc->type == ESP_A2D_MCT_NON_A2DP) {
-        uint8_t vl = mcc->cie.vendor_info.value_len;
-        if (vl > ESP_A2D_CIE_VENDOR_VALUE_LEN_MAX) {
-            vl = ESP_A2D_CIE_VENDOR_VALUE_LEN_MAX;
-        }
-        len = 1 + 7 + vl;
-    } else if (mcc->type == ESP_A2D_MCT_M24) {
-        len = 1 + ESP_A2D_CIE_LEN_M24;
-    } else if (mcc->type == ESP_A2D_MCT_ATRAC) {
-        len = 1 + ESP_A2D_CIE_LEN_ATRAC;
-    }
-    size_t o = 0;
-    out[0] = '\0';
-    for (size_t i = 0; i < len && o + 4 < cap; i++) {
-        o += (size_t)snprintf(out + o, cap - o, "%s%02X", i ? " " : "", b[i]);
-    }
-}
-
-static bt_source_codec_t codec_of_ops(const codec_ops_t *ops)
-{
-    if (ops == NULL) {
-        return BT_SOURCE_CODEC_NONE;
-    }
-    if (ops == &codec_aptx_ops) {
-        return BT_SOURCE_CODEC_APTX;
-    }
-#if CODEC_APTX_HD_ENABLED
-    if (ops == &codec_aptx_hd_ops) {
-        return BT_SOURCE_CODEC_APTX_HD;
-    }
+#if CONFIG_BT_SOURCE_LINK_POLICY
+/* Link policy state (helpers in bt_src_lp.c, decisions in bt_conn_policy.c). */
+bts_lp_t bts_lp;
+volatile bool bts_role_reconnect = true;
 #endif
-    if (ops == &codec_sbc_ops) {
-        return BT_SOURCE_CODEC_SBC;
-    }
-    return BT_SOURCE_CODEC_NONE;
-}
-
-static bt_source_codec_t codec_of(const esp_a2d_mcc_t *mcc)
-{
-    return codec_of_ops(codec_for_mcc(mcc));
-}
-
-/*
- * The vendor codecs a preference allows, best first; SBC is always the last
- * resort and not listed. Returns the count.
- */
-static unsigned pref_ranking(bt_source_codec_pref_t pref, const codec_ops_t *out[2])
-{
-    unsigned n = 0;
-    switch (pref) {
-    case BT_SOURCE_CODEC_PREF_AUTO:
-    case BT_SOURCE_CODEC_PREF_APTX_HD:
-#if CODEC_APTX_HD_ENABLED
-        out[n++] = &codec_aptx_hd_ops;
-#endif
-        out[n++] = &codec_aptx_ops;
-        break;
-    case BT_SOURCE_CODEC_PREF_APTX:
-        out[n++] = &codec_aptx_ops;
-        break;
-    case BT_SOURCE_CODEC_PREF_SBC:
-        break;
-    }
-    return n;
-}
-
-static bool peer_has(const codec_ops_t *ops)
-{
-#if CODEC_APTX_HD_ENABLED
-    if (ops == &codec_aptx_hd_ops) {
-        return m.peer_has_aptx_hd;
-    }
-#endif
-    return ops == &codec_aptx_ops && m.peer_has_aptx;
-}
-
-/* The single-valued SBC configuration we ask for when switching a live link to SBC. */
-static void sbc_pref_mcc(esp_a2d_mcc_t *mcc)
-{
-    memset(mcc, 0, sizeof(*mcc));
-    mcc->type = ESP_A2D_MCT_SBC;
-    mcc->cie.sbc_info.samp_freq = m.rate == CODEC_RATE_48K ? ESP_A2D_SBC_CIE_SF_48K : ESP_A2D_SBC_CIE_SF_44K;
-    mcc->cie.sbc_info.ch_mode = ESP_A2D_SBC_CIE_CH_MODE_JOINT_STEREO;
-    mcc->cie.sbc_info.block_len = ESP_A2D_SBC_CIE_BLOCK_LEN_16;
-    mcc->cie.sbc_info.num_subbands = ESP_A2D_SBC_CIE_NUM_SUBBANDS_8;
-    mcc->cie.sbc_info.alloc_mthd = ESP_A2D_SBC_CIE_ALLOC_MTHD_LOUDNESS;
-    mcc->cie.sbc_info.min_bitpool = codec_sbc_ops.local_caps->cie.sbc_info.min_bitpool;
-    mcc->cie.sbc_info.max_bitpool = codec_sbc_ops.local_caps->cie.sbc_info.max_bitpool;
-}
 
 /* --- state reporting ---------------------------------------------------------- */
 
 static bt_source_state_t compute_state(void)
 {
-    switch (m.m) {
+    switch (bts.m) {
     case M_IDLE:
         return BT_SOURCE_STATE_IDLE;
     case M_INQUIRY:
         return BT_SOURCE_STATE_SCANNING;
     case M_WAIT: {
         uint8_t a[6];
-        return current_target(a) ? BT_SOURCE_STATE_CONNECTING : BT_SOURCE_STATE_SCANNING;
+        return bts_current_target(a) ? BT_SOURCE_STATE_CONNECTING : BT_SOURCE_STATE_SCANNING;
     }
     case M_PAGING:
         return BT_SOURCE_STATE_CONNECTING;
     case M_CONNECTED:
     case M_DISCONNECTING:
-        return (m.media == MEDIA_STARTED && bt_stream_running()) ? BT_SOURCE_STATE_STREAMING
+#if CONFIG_BT_SOURCE_STANDIN
+    case M_STANDIN:
+#endif
+        return (bts.media == MEDIA_STARTED && bt_stream_running()) ? BT_SOURCE_STATE_STREAMING
                                                                  : BT_SOURCE_STATE_CONNECTED;
     }
     return BT_SOURCE_STATE_IDLE;
 }
 
-static void update_state(void)
+void bts_update_state(void)
 {
     bt_source_state_t st = compute_state();
-    if (st == m.reported) {
+    if (st == bts.reported) {
         return;
     }
-    portENTER_CRITICAL(&m.lock);
-    m.reported = st;
-    portEXIT_CRITICAL(&m.lock);
+    portENTER_CRITICAL(&bts.lock);
+    bts.reported = st;
+    portEXIT_CRITICAL(&bts.lock);
     ESP_LOGI(TAG, "state: %s", bt_source_state_name(st));
     bt_source_event_t evt = { .id = BT_SOURCE_EVT_STATE, .state = st };
-    emit(&evt);
+    bts_emit(&evt);
 }
-
-/* --- encoder ---------------------------------------------------------------------- */
 
 /*
- * Tell the Wi-Fi/Bluetooth coexistence scheduler whether A2DP audio is
- * flowing. With the hint the radio arbitration favours the audio link while
- * Wi-Fi is active, which shortens the stalls that Wi-Fi activity causes on
- * the link; without it the scheduler treats the link as ordinary traffic.
- *
- * While streaming, a coexistence preference can also be applied
- * (bt_source_set_coex_pref(); default balanced, the ESP-IDF default). It
- * shifts air time between the Wi-Fi link and the audio link; neither
- * direction removes the congestion an active Wi-Fi link causes on the audio
- * link, so it is a diagnostic setting. Outside streaming the preference is
- * balanced.
+ * Page scan during a stream. The bridge stays connectable while it streams:
+ * the controller then keeps opening page scan windows, and each one is air
+ * time the audio link cannot use. On a link that already needs most of the
+ * Bluetooth part of the coexistence period, those windows add gaps between
+ * completed packets and the stack's audio queue overflows more often.
+ * While a stream runs, page scan is off (not connectable); it is on again
+ * when the stream stops or the link goes, so the speaker can always open
+ * the link itself, and during a pairing window. bt_source_set_pscan()
+ * keeps it on instead.
  */
-static volatile esp_coex_prefer_t s_coex_streaming_pref = ESP_COEX_PREFER_BALANCE;
-static volatile bool s_coex_streaming;
+volatile bool bts_ps_keep_on;          /* BT_SOURCE_PSCAN_ON */
+bool bts_ps_off;                       /* page scan switched off here */
+bool bts_ps_streaming;                 /* a stream runs */
 
-static void coex_hint(bool streaming)
+void bts_stream_scan(bool streaming)
 {
-    s_coex_streaming = streaming;
-    if (streaming) {
-        esp_coex_status_bit_clear(ESP_COEX_ST_TYPE_BT, ESP_COEX_BT_ST_A2DP_PAUSED);
-        esp_coex_status_bit_set(ESP_COEX_ST_TYPE_BT, ESP_COEX_BT_ST_A2DP_STREAMING);
-        esp_coex_preference_set(s_coex_streaming_pref);
-    } else {
-        esp_coex_status_bit_clear(ESP_COEX_ST_TYPE_BT, ESP_COEX_BT_ST_A2DP_STREAMING);
-        esp_coex_status_bit_set(ESP_COEX_ST_TYPE_BT, ESP_COEX_BT_ST_A2DP_PAUSED);
-        esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
-    }
-}
-
-void bt_source_set_coex_pref(bt_source_coex_pref_t pref)
-{
-    s_coex_streaming_pref = pref == BT_SOURCE_COEX_WIFI      ? ESP_COEX_PREFER_WIFI
-                          : pref == BT_SOURCE_COEX_BALANCE   ? ESP_COEX_PREFER_BALANCE
-                                                             : ESP_COEX_PREFER_BT;
-    if (s_coex_streaming) {
-        esp_coex_preference_set(s_coex_streaming_pref);
-    }
-}
-
-bt_source_coex_pref_t bt_source_coex_pref(void)
-{
-    esp_coex_prefer_t p = s_coex_streaming_pref;
-    return p == ESP_COEX_PREFER_WIFI ? BT_SOURCE_COEX_WIFI
-         : p == ESP_COEX_PREFER_BALANCE ? BT_SOURCE_COEX_BALANCE : BT_SOURCE_COEX_BT;
-}
-
-/* Also covers a start the stream task has not picked up yet. */
-static void stop_stream_task(void)
-{
-    bt_stream_stop();
-    coex_hint(false);
-}
-
-static void close_encoder(void)
-{
-    stop_stream_task();
-    if (m.enc != NULL) {
-        m.ops->close(m.enc);
-    }
-    portENTER_CRITICAL(&m.lock);
-    m.enc = NULL;
-    m.ops = NULL;
-    m.payload_max = 0;
-    m.sbc_bitpool = 0;
-    portEXIT_CRITICAL(&m.lock);
-}
-
-static void open_encoder(void)
-{
-    if (!m.cfg_valid || m.mtu == 0) {
+    bts_ps_streaming = streaming;
+    bool pairing = bts.discoverable_until_us > bts_now_us();
+    bool off = streaming && !bts_ps_keep_on && !pairing;
+    if (off == bts_ps_off) {
         return;
     }
-    if (m.enc != NULL && memcmp(&m.enc_mcc, &m.cfg_mcc, sizeof(m.cfg_mcc)) == 0) {
-        return;
-    }
-    close_encoder();
-
-    char hex[64];
-    mcc_hex(&m.cfg_mcc, hex, sizeof(hex));
-    const codec_ops_t *ops = codec_for_mcc(&m.cfg_mcc);
-    if (ops == NULL) {
-        ESP_LOGE(TAG, "negotiated configuration has no encoder: %s", hex);
-        return;
-    }
-    uint32_t cfg_rate = codec_cfg_rate(&m.cfg_mcc);
-    if (cfg_rate != m.rate) {
-        ESP_LOGE(TAG, "negotiated configuration %s is at %u Hz, the audio at %u Hz: not used", hex,
-                 (unsigned)cfg_rate, (unsigned)m.rate);
-        return;
-    }
-    codec_enc_t *enc = NULL;
-    esp_err_t err = ops->open(&m.cfg_mcc, &enc);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "%s encoder open failed for %s: %s", ops->name, hex, esp_err_to_name(err));
-        return;
-    }
-    uint16_t pmax = codec_payload_max(ops, m.mtu);
-    codec_plan_t plan;
-    err = ops->packet_plan(enc, pmax, &plan);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "%s packet plan failed for payload limit %u: %s", ops->name, pmax, esp_err_to_name(err));
-        ops->close(enc);
-        return;
-    }
-
-    uint8_t bitpool = 0;
-    if (m.cfg_mcc.type == ESP_A2D_MCT_SBC) {
-        bitpool = m.cfg_mcc.cie.sbc_info.max_bitpool;
-        if (bitpool > codec_sbc_ops.local_caps->cie.sbc_info.max_bitpool) {
-            bitpool = codec_sbc_ops.local_caps->cie.sbc_info.max_bitpool;
-        }
-    }
-
-    portENTER_CRITICAL(&m.lock);
-    m.ops = ops;
-    m.enc = enc;
-    m.plan = plan;
-    m.enc_mcc = m.cfg_mcc;
-    m.payload_max = pmax;
-    m.sbc_bitpool = bitpool;
-    portEXIT_CRITICAL(&m.lock);
-
-    char pat[96];
-    size_t o = 0;
-    pat[0] = '\0';
-    for (unsigned i = 0; i < plan.len && o + 8 < sizeof(pat); i++) {
-        o += (size_t)snprintf(pat + o, sizeof(pat) - o, "%s%u", i ? "," : "", plan.pattern[i]);
-    }
-    uint32_t us0 = (uint32_t)(((uint64_t)plan.pattern[0] * 1000000u) / plan.rate_hz);
-    ESP_LOGI(TAG, "encoder %s (%s): %" PRIu32 " Hz, %u-bit input, audio_mtu %u, payload limit %u, "
-                  "plan frames/packet [%s], max payload %u, max frames %u, %" PRIu32 " us per %u-frame packet",
-             ops->name, hex, plan.rate_hz, bt_stream_enc_bits(ops, m.pipe_bits), m.mtu, pmax, pat,
-             plan.max_payload, plan.max_frames, us0, plan.pattern[0]);
-    if (bitpool) {
-        ESP_LOGI(TAG, "SBC bitpool %u (speaker range %u..%u)", bitpool,
-                 m.cfg_mcc.cie.sbc_info.min_bitpool, m.cfg_mcc.cie.sbc_info.max_bitpool);
-    }
-
-    bt_source_event_t evt = { .id = BT_SOURCE_EVT_CODEC };
-    evt.codec.codec = codec_of(&m.cfg_mcc);
-    evt.codec.audio_mtu = m.mtu;
-    evt.codec.payload_max = pmax;
-    evt.codec.frames_per_packet = plan.pattern[0];
-    evt.codec.packet_us = us0;
-    evt.codec.sbc_bitpool = bitpool;
-    evt.codec.rate_hz = plan.rate_hz;
-    evt.codec.enc_bits = (uint8_t)bt_stream_enc_bits(ops, m.pipe_bits);
-    emit(&evt);
-}
-
-/* --- endpoints ---------------------------------------------------------------------- */
-
-/*
- * Endpoint set for a preference: its vendor codecs best first on the lowest
- * SEIDs, SBC on all others. The highest SEID always carries SBC, so A2DP's
- * mandatory SBC endpoint is there whatever the preference.
- */
-static void seps_for_pref(bt_source_codec_pref_t pref, const esp_a2d_mcc_t *out[ESP_A2D_MAX_SEPS])
-{
-    const codec_ops_t *rank[2];
-    unsigned n = pref_ranking(pref, rank);
-    for (unsigned i = 0; i < ESP_A2D_MAX_SEPS; i++) {
-        out[i] = codec_local_caps((i < n && i + 1 < ESP_A2D_MAX_SEPS) ? rank[i] : &codec_sbc_ops, m.rate);
-    }
-}
-
-static const char *caps_name(const esp_a2d_mcc_t *caps)
-{
-    return bt_source_codec_name(codec_of(caps));
-}
-
-static void register_seps(void)
-{
-    const esp_a2d_mcc_t *want[ESP_A2D_MAX_SEPS];
-    seps_for_pref(m.pref, want);
-    /*
-     * Highest SEID (SBC) first: the stack refuses a vendor registration that
-     * would replace the last SBC endpoint, and an earlier set may have had
-     * SBC on a lower SEID only.
-     */
-    for (int i = ESP_A2D_MAX_SEPS - 1; i >= 0; i--) {
-        esp_err_t e = esp_a2d_source_register_stream_endpoint((uint8_t)i, want[i]);
-        if (e != ESP_OK) {
-            ESP_LOGE(TAG, "endpoint registration SEID %d not accepted: %s", i, esp_err_to_name(e));
-            m.seps_pending = ESP_A2D_MAX_SEPS - 1 - i;
-            m.seps_dirty = true;
-            return;
-        }
-    }
-    m.seps_pending = ESP_A2D_MAX_SEPS;
-    memcpy(m.seps, want, sizeof(m.seps));
-    char txt[64];
-    size_t o = 0;
-    txt[0] = '\0';
-    for (unsigned i = 0; i < ESP_A2D_MAX_SEPS && o + 16 < sizeof(txt); i++) {
-        o += (size_t)snprintf(txt + o, sizeof(txt) - o, "%sSEID %u %s", i ? ", " : "", i, caps_name(want[i]));
-    }
-    ESP_LOGI(TAG, "registering endpoints at %" PRIu32 " Hz: %s", m.rate, txt);
-}
-
-/* Whether the registered endpoints are the set of the preference (auto and aptxhd share one). */
-static bool seps_match_pref(void)
-{
-    const esp_a2d_mcc_t *want[ESP_A2D_MAX_SEPS];
-    seps_for_pref(m.pref, want);
-    return memcmp(want, m.seps, sizeof(want)) == 0;
-}
-
-/* Whether caps was among the endpoints registered (those the current link was opened with). */
-static bool seps_offer(const esp_a2d_mcc_t *caps)
-{
-    for (unsigned i = 0; i < ESP_A2D_MAX_SEPS; i++) {
-        if (m.seps[i] == caps) {
-            return true;
-        }
-    }
-    return false;
+    bts_ps_off = off;
+    esp_bt_gap_set_scan_mode(off ? ESP_BT_NON_CONNECTABLE : ESP_BT_CONNECTABLE,
+                             pairing ? ESP_BT_GENERAL_DISCOVERABLE : ESP_BT_NON_DISCOVERABLE);
+    ESP_LOGI(TAG, "page scan %s", off ? "off while the stream runs" : "on");
 }
 
 /* --- connection manager ----------------------------------------------------------------- */
 
-static void schedule_retry(uint32_t delay_ms)
+void bts_schedule_retry(uint32_t delay_ms)
 {
-    m.m = M_WAIT;
-    m.next_try_us = now_us() + (int64_t)delay_ms * 1000;
+    bts.m = M_WAIT;
+    bts.next_try_us = bts_now_us() + (int64_t)delay_ms * 1000;
+#if CONFIG_BT_SOURCE_LINK_POLICY
+    if (!bts_lp.role_page) {
+        bts_lp_scan_on();   /* a speaker may connect to us during every wait */
+    }
+#endif
 }
 
 static void retry_with_backoff(void)
 {
-    uint32_t d = m.fast_retry ? 500 : m.backoff_ms;
-    m.fast_retry = false;
-    schedule_retry(d);
-    ESP_LOGI(TAG, "next connection attempt in %" PRIu32 " ms", d);
-    m.backoff_ms = m.backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : m.backoff_ms * 2;
-}
-
-static void start_inquiry(void)
-{
-    m.found_valid = false;
-    m.seen_n = 0;
-    esp_err_t err = esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, INQUIRY_LEN, 0);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "inquiry start failed: %s", esp_err_to_name(err));
-        schedule_retry(INQUIRY_PAUSE_MS);
-        return;
+    uint32_t d = bts.fast_retry ? 500 : bts.backoff_ms;
+#if CONFIG_BT_SOURCE_LINK_POLICY
+    if (bts_lp.role_page) {
+        d = 0;   /* the page of a role reconnect follows the dropped link at once */
+    } else if (d > bts_backoff_max_ms()) {
+        d = bts_backoff_max_ms();   /* a sign of the speaker lowered the ceiling */
     }
-    m.m = M_INQUIRY;
-    ESP_LOGI(TAG, "searching for a speaker named like \"%s\"", m.target_name);
+#endif
+    bts.fast_retry = false;
+    bts_schedule_retry(d);
+    ESP_LOGI(TAG, "next connection attempt in %" PRIu32 " ms", d);
+    bts.backoff_ms = bts.backoff_ms * 2 > bts_backoff_max_ms() ? bts_backoff_max_ms() : bts.backoff_ms * 2;
 }
 
-static void page(const uint8_t addr[6])
+void bts_page(const uint8_t addr[6])
 {
     esp_bd_addr_t a;
     memcpy(a, addr, 6);
-    m.connect_attempts++;
+    bts.connect_attempts++;
+#if CONFIG_BT_SOURCE_LINK_POLICY
+    /* Page length: full for a speaker likely in range, half while it stays away. */
+    uint16_t to = bcp_page_timeout(PAGE_TO_DEFAULT, bts_lp.role_page || bcp_page_full(&bts_lp.page));
+    if (to != (bts_lp.page_to ? bts_lp.page_to : PAGE_TO_DEFAULT)) {
+        if (esp_bt_gap_set_page_timeout(to) == ESP_OK) {
+            bts_lp.page_to = to;
+        }
+    }
+    bcp_page_attempt(&bts_lp.page);
+    bts_lp.pages++;
+    bts_lp_scan_for_page();
+    bt_link_page_allow_switch(bcp_page_allow_switch(bts_lp.role_page));
+#endif
     esp_err_t err = esp_a2d_source_connect(a);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "connect to " BDA_FMT " failed: %s", BDA_ARG(addr), esp_err_to_name(err));
+#if CONFIG_BT_SOURCE_LINK_POLICY
+        if (bts_lp.role_page) {
+            bts_lp.role_page = false;
+            bcp_role_page_failed(&bts_lp.role);
+        }
+#endif
         retry_with_backoff();
         return;
     }
-    memcpy(m.peer, addr, 6);
-    m.peer_valid = true;
-    m.m = M_PAGING;
-    m.paging_since_us = now_us();
+    memcpy(bts.peer, addr, 6);
+    bts.peer_valid = true;
+    bts.link_incoming = false;
+    bts.m = M_PAGING;
+    bts.paging_since_us = bts_now_us();
     ESP_LOGI(TAG, "connecting to " BDA_FMT, BDA_ARG(addr));
+}
+
+/*
+ * The LDAC encoder's block, taken before a link comes up while the largest
+ * free internal block is still large enough (codec_ldac_reserve()), when
+ * the endpoints offer LDAC, the target speaker is not known to lack it and
+ * a link is wanted; given back otherwise.
+ */
+static void ldac_reserve_follow(bool link_wanted)
+{
+#if CODEC_LDAC_ENABLED
+    /* Not for a speaker whose stored capabilities say it has no LDAC at this rate. */
+    uint8_t a[6];
+    const bool absent = bts_current_target(a) && codec_peer_known_absent(bts_caps_of(a), CODEC_ID_LDAC);
+    if (link_wanted && !absent && (bts_offered_mask() & bts_id_bit(CODEC_ID_LDAC))) {
+        const bool had = codec_ldac_reserved_bytes() != 0;
+        if (!codec_ldac_reserve()) {
+            ESP_LOGW(TAG, "LDAC encoder block not reserved: largest internal block %u B",
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        } else if (!had && codec_ldac_reserved_bytes() != 0) {
+            ESP_LOGI(TAG, "LDAC encoder block reserved: %" PRIu32 " B", codec_ldac_reserved_bytes());
+        }
+    } else if (codec_ldac_reserved_bytes() != 0) {
+        ESP_LOGI(TAG, "LDAC encoder block given back (%" PRIu32 " B)", codec_ldac_reserved_bytes());
+        codec_ldac_reserve_release();
+    } else {
+        codec_ldac_reserve_release();
+    }
+#else
+    (void)link_wanted;
+#endif
 }
 
 static void start_attempt(void)
 {
-    if (!m.a2d_ready || m.seps_pending > 0) {
-        schedule_retry(TICK_MS);
+    if (!bts.a2d_ready || bts.seps_pending > 0) {
+        bts_schedule_retry(TICK_MS);
         return;
     }
-    if (m.seps_dirty || !seps_match_pref()) {
-        register_seps();
-        schedule_retry(TICK_MS);
+    bts_apply_ldac_rates_if_idle();
+    if (bts.seps_dirty || !bts_seps_match_pref()) {
+        bts_register_seps();
+        bts_schedule_retry(TICK_MS);
         return;
     }
+    ldac_reserve_follow(true);
     uint8_t a[6];
-    if (current_target(a)) {
+    if (bts_current_target(a)) {
         /*
          * A speaker that was streaming from us pages us itself after our
          * restart or a link loss. If we page it at the same moment, the two
@@ -767,210 +365,245 @@ static void start_attempt(void)
          * half-open link that blocks every further attempt until it times
          * out. So paging waits while the speaker may be reconnecting.
          */
-        int64_t wait = m.page_not_before_us - now_us();
+        int64_t wait = bts.page_not_before_us - bts_now_us();
+#if CONFIG_BT_SOURCE_LINK_POLICY
+        if (bts_lp.role_page) {
+            wait = 0;   /* page scan is off: the speaker cannot page us meanwhile */
+            /* Not before the speaker's link is down: paged while it is
+             * up, the stack would reuse it, with the bridge slave. */
+            bool late;
+            uint32_t d = bcp_role_page_wait(bts_lp.target_acl, bts_now_ms(), bts_lp.role_drop_ms, &late);
+            if (d > 0) {
+                bts_schedule_retry(d);
+                return;
+            }
+            if (late) {
+                ESP_LOGW(TAG, "the speaker's link is still up %u ms after the drop; paging it anyway",
+                         (unsigned)BCP_ROLE_ACL_WAIT_MS);
+            }
+        }
+#endif
         if (wait > 0) {
-            schedule_retry((uint32_t)(wait / 1000) + 1);
+            bts_schedule_retry((uint32_t)(wait / 1000) + 1);
             return;
         }
-        page(a);
-    } else if (m.target_name[0] != '\0') {
-        start_inquiry();
+#if CONFIG_BT_SOURCE_LINK_POLICY
+        /* No page across a time-sync burst of the Wi-Fi stream (bounded deferral). */
+        if (!bts_lp.role_page && bts_lp.gate != NULL) {
+            uint32_t page_ms = (uint32_t)bcp_page_timeout(PAGE_TO_DEFAULT, bcp_page_full(&bts_lp.page)) * 625u / 1000u;
+            uint32_t d = bcp_page_gate(&bts_lp.page, bts_now_ms(), bts_lp.gate(page_ms + BCP_GATE_MARGIN_MS, bts_lp.gate_ctx));
+            if (d > 0) {
+                bts_lp.pages_deferred++;
+                ESP_LOGI(TAG, "page deferred by %" PRIu32 " ms for a time-sync burst", d);
+                bts_schedule_retry(d);
+                return;
+            }
+        }
+#endif
+        bts_page(a);
+    } else if (bts.target_name[0] != '\0') {
+        bts_start_inquiry();
     } else {
-        m.m = M_IDLE;
+        bts.m = M_IDLE;
+        ldac_reserve_follow(false);   /* no link wanted */
+#if CONFIG_BT_SOURCE_LINK_POLICY
+        /* Nothing to page: a role reconnect's wait may have left page
+         * scan off, and idle the bridge must stay connectable. */
+        bts_lp_scan_on();
+#endif
     }
 }
 
 static bool accept_peer(const uint8_t addr[6])
 {
     uint8_t t[6];
-    if (current_target(t)) {
+    if (bts_current_target(t)) {
         return memcmp(t, addr, 6) == 0;
     }
-    if (m.found_valid && memcmp(m.found_addr, addr, 6) == 0) {
+    if (bts.found_valid && memcmp(bts.found_addr, addr, 6) == 0) {
         return true;
     }
-    return m.discoverable_until_us > now_us() || is_bonded(addr);
+    return bts.discoverable_until_us > bts_now_us() || is_bonded(addr);
 }
 
 static void request_media_start(void)
 {
-    esp_err_t err = esp_a2d_media_ctrl_by_handle(m.conn, ESP_A2D_MEDIA_CTRL_START);
+    esp_err_t err = esp_a2d_media_ctrl_by_handle(bts.conn, ESP_A2D_MEDIA_CTRL_START);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "media start request failed: %s", esp_err_to_name(err));
-        m.next_start_us = now_us() + 1000000;
+        bts.next_start_us = bts_now_us() + 1000000;
         return;
     }
-    m.media = MEDIA_STARTING;
-    m.media_deadline_us = now_us() + (int64_t)MEDIA_TIMEOUT_MS * 1000;
+    bts.media = MEDIA_STARTING;
+    bts.media_deadline_us = bts_now_us() + (int64_t)MEDIA_TIMEOUT_MS * 1000;
+    bts.suspend_refusals = 0;
+    bts.suspend_retry_us = 0;
     ESP_LOGI(TAG, "media start requested");
 }
 
-static void request_media_suspend(void)
+void bts_request_media_suspend(void)
 {
-    stop_stream_task();
-    esp_err_t err = esp_a2d_media_ctrl_by_handle(m.conn, ESP_A2D_MEDIA_CTRL_SUSPEND);
+    if (!bt_suspend_due(bts_now_us(), bts.suspend_retry_us)) {
+        return;   /* a refused suspend waits; the tick asks again when it is due */
+    }
+    bts_stop_stream_task();
+    esp_err_t err = esp_a2d_media_ctrl_by_handle(bts.conn, ESP_A2D_MEDIA_CTRL_SUSPEND);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "media suspend request failed: %s", esp_err_to_name(err));
     }
-    m.media = MEDIA_STOPPING;
-    m.media_deadline_us = now_us() + (int64_t)MEDIA_TIMEOUT_MS * 1000;
+    bts.media = MEDIA_STOPPING;
+    bts.media_deadline_us = bts_now_us() + (int64_t)MEDIA_TIMEOUT_MS * 1000;
     ESP_LOGI(TAG, "media suspend requested");
 }
 
 static void start_failed(const char *why)
 {
-    m.media = MEDIA_IDLE;
-    m.start_failures++;
-    uint32_t d = 1000u * (uint32_t)(m.start_failures < 5 ? m.start_failures : 5);
-    m.next_start_us = now_us() + (int64_t)d * 1000;
-    ESP_LOGW(TAG, "media start failed (%s), attempt %d, next in %" PRIu32 " ms", why, m.start_failures, d);
-    if (m.start_failures >= START_FAILS_RECONNECT) {
+    bts.media = MEDIA_IDLE;
+    bts.start_failures++;
+    uint32_t d = 1000u * (uint32_t)(bts.start_failures < 5 ? bts.start_failures : 5);
+    bts.next_start_us = bts_now_us() + (int64_t)d * 1000;
+    ESP_LOGW(TAG, "media start failed (%s), attempt %d, next in %" PRIu32 " ms", why, bts.start_failures, d);
+    if (bts.start_failures >= START_FAILS_RECONNECT) {
         ESP_LOGW(TAG, "stream does not start; reconnecting");
-        m.start_failures = 0;
-        esp_a2d_source_disconnect_by_handle(m.conn);
-        m.m = M_DISCONNECTING;
+        bts.start_failures = 0;
+        esp_a2d_source_disconnect_by_handle(bts.conn);
+        bts.m = M_DISCONNECTING;
     }
 }
 
-static void do_codec_switch(void)
+void bts_reconnect_now(void)
 {
-    m.switch_pending = false;
-    char hex[64];
-    mcc_hex(&m.switch_mcc, hex, sizeof(hex));
-    esp_err_t err = esp_a2d_source_set_pref_mcc(m.conn, &m.switch_mcc);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "set_pref_mcc(%s) failed: %s; reconnecting instead", hex, esp_err_to_name(err));
-        m.fast_retry = true;
-        esp_a2d_source_disconnect_by_handle(m.conn);
-        m.m = M_DISCONNECTING;
-        return;
-    }
-    m.reconfig_pending = true;
-    ESP_LOGI(TAG, "reconfiguring the link to %s", hex);
-}
-
-/*
- * Bring the running link in line with the preference: the best codec of the
- * preference's ranking the speaker has, else SBC.
- */
-static void apply_pref_on_link(void)
-{
-    if (m.m != M_CONNECTED || !m.cfg_valid) {
-        return;
-    }
-    const codec_ops_t *cur = codec_for_mcc(&m.cfg_mcc);
-    const codec_ops_t *rank[2];
-    unsigned n = pref_ranking(m.pref, rank);
-    const codec_ops_t *target = &codec_sbc_ops;
-    for (unsigned i = 0; i < n; i++) {
-        if (cur == rank[i] || peer_has(rank[i])) {
-            target = rank[i];
-            break;
-        }
-        if (!seps_offer(codec_local_caps(rank[i], m.rate))) {
-            /*
-             * The link was opened without this endpoint, so the stack never
-             * looked at the speaker's matching one and cannot configure it:
-             * whether the speaker has it is only known after reconnecting
-             * with it offered. The endpoints follow the preference at the
-             * disconnect, so this happens at most once per change.
-             */
-            ESP_LOGI(TAG, "%s wanted on a link opened without it; reconnecting", rank[i]->name);
-            m.fast_retry = true;
-            stop_stream_task();
-            esp_a2d_source_disconnect_by_handle(m.conn);
-            m.m = M_DISCONNECTING;
-            return;
-        }
-        /* offered, and the speaker does not have it: next in the ranking */
-    }
-    if (cur == target) {
-        return;
-    }
-    if (target == &codec_sbc_ops) {
-        sbc_pref_mcc(&m.switch_mcc);
-    } else {
-        m.switch_mcc = *codec_local_caps(target, m.rate);
-    }
-    m.switch_pending = true;
-    if (m.media == MEDIA_STARTED || m.media == MEDIA_STARTING) {
-        request_media_suspend();
-    } else if (m.media == MEDIA_IDLE) {
-        do_codec_switch();
-    }
+    bts.fast_retry = true;
+    bts_stop_stream_task();
+    esp_a2d_source_disconnect_by_handle(bts.conn);
+    bts.m = M_DISCONNECTING;
 }
 
 static void link_down(void)
 {
-    close_encoder();
-    m.media = MEDIA_IDLE;
-    m.cfg_valid = false;
-    m.mtu = 0;
-    m.reconfig_pending = false;
-    m.switch_pending = false;
-    m.peer_has_aptx = false;
-    m.peer_has_aptx_hd = false;
-    m.start_failures = 0;
-    portENTER_CRITICAL(&m.lock);
-    m.conn = ESP_A2D_INVALID_CONN_HDL;
-    m.rssi_valid = false;
-    portEXIT_CRITICAL(&m.lock);
+    bts_close_encoder();
+    bts.sbc_peer_valid = false;
+    bts.sbc_tune_tried = false;
+    bts.sbc_tune_inflight = false;
+    bts.media = MEDIA_IDLE;
+    bts.cfg_valid = false;
+    bts.mtu = 0;
+    bts.reconfig_pending = false;
+    bts.switch_pending = false;
+    bts.link_reported = false;
+    bts.caps_wait_until_us = 0;
+    bts.probe_waiting = false;
+    bts.link_skip = 0;
+    bts.start_failures = 0;
+    portENTER_CRITICAL(&bts.lock);
+    bts.conn = ESP_A2D_INVALID_CONN_HDL;
+    bts.rssi_valid = false;
+    portEXIT_CRITICAL(&bts.lock);
     bt_link_reset_info();
-    if (!seps_match_pref()) {
-        m.seps_dirty = true;
+    if (!bts_seps_match_pref()) {
+        bts.seps_dirty = true;
     }
+#if CONFIG_BT_SOURCE_LINK_POLICY
+    bts_lp.hold = false;
+    bcp_role_link_down(&bts_lp.role);
+    portENTER_CRITICAL(&bts.lock);
+    bts_lp.radio.valid = false;
+    portEXIT_CRITICAL(&bts.lock);
+#endif
 }
 
 static void tick(void)
 {
-    int64_t now = now_us();
+    int64_t now = bts_now_us();
 
-    if (m.discoverable_until_us != 0 && now >= m.discoverable_until_us) {
-        m.discoverable_until_us = 0;
+    if (bts_disc_active && now >= bts_disc_until_us) {
+        bts_disc_list_end(BT_DISC_WHY_TIME_LIMIT, true);
+    } else if (bts_disc_draining && now >= bts_disc_until_us) {
+        bts_disc_draining = false;   /* the stack's end did not come; attempts go on */
+    }
+    if (now >= bts_bonds_next_us) {
+        bts_bonds_next_us = now + BOND_REFRESH_US;
+        bts_bonds_refresh();
+    }
+
+    if (bts.discoverable_until_us != 0 && now >= bts.discoverable_until_us) {
+        bts.discoverable_until_us = 0;
         esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+        bts_ps_off = false;
+        bts_stream_scan(bts_ps_streaming);
         ESP_LOGI(TAG, "pairing window closed");
     }
-    if (!m.a2d_ready) {
+    if (!bts.a2d_ready) {
         return;
     }
+    if (bts.rate_req != 0 && now >= bts.rate_req_until_us) {
+        ESP_LOGW(TAG, "rate request %" PRIu32 " Hz: no answer", bts.rate_req);
+        bts_end_rate_request(bts.cfg_valid && bts.m == M_CONNECTED ? codec_cfg_rate(&bts.cfg_mcc) : 0);
+    }
 
-    switch (m.m) {
+    switch (bts.m) {
     case M_IDLE: {
         uint8_t a[6];
-        if (current_target(a) || m.target_name[0] != '\0') {
+        if (STANDIN_WANTED()) {
+            bts_standin_enter();
+        } else if (bts_disc_holds_radio()) {
+            /* the display search holds the radio's inquiry; attempts wait for its end */
+        } else if (bts_current_target(a) || bts.target_name[0] != '\0') {
             start_attempt();
         }
         break;
     }
     case M_WAIT:
-        if (now >= m.next_try_us) {
+        if (STANDIN_WANTED()) {
+            bts_standin_enter();   /* the connection attempts pause while the stand-in runs */
+        } else if (now >= bts.next_try_us && !bts_disc_holds_radio()) {
             start_attempt();
         }
         break;
+#if CONFIG_BT_SOURCE_STANDIN
+    case M_STANDIN:
+        bts_standin_tick(now);
+        break;
+#endif
     case M_PAGING:
         /* The stack normally reports a failed page as a disconnection; if no
          * result arrives at all the manager would wait forever. */
-        if (now - m.paging_since_us > (int64_t)PAGING_TIMEOUT_MS * 1000) {
+        if (now - bts.paging_since_us > (int64_t)PAGING_TIMEOUT_MS * 1000) {
             ESP_LOGW(TAG, "no connection result; starting over");
+#if CONFIG_BT_SOURCE_LINK_POLICY
+            if (bts_lp.role_page) {
+                bts_lp.role_page = false;
+                bcp_role_page_failed(&bts_lp.role);
+            }
+#endif
             retry_with_backoff();
         }
         break;
     case M_CONNECTED:
-        if (m.want_stream && m.media == MEDIA_IDLE && m.enc != NULL && !m.reconfig_pending &&
-            !m.switch_pending && now >= m.next_start_us) {
+#if CONFIG_BT_SOURCE_LINK_POLICY
+        if (!bts_lp_connected(now)) {
+            break;
+        }
+#endif
+        if (bts.want_stream && bts.media == MEDIA_IDLE && bts.enc != NULL && !bts.reconfig_pending &&
+            !bts.switch_pending && !bts.probe_waiting && !ROLE_HOLD() && now >= bts.next_start_us) {
             request_media_start();
-        } else if (!m.want_stream && (m.media == MEDIA_STARTED || m.media == MEDIA_STARTING)) {
-            request_media_suspend();
-        } else if (m.media == MEDIA_STARTING && now > m.media_deadline_us) {
+        } else if ((!bts.want_stream || bts.switch_pending) && bts.media == MEDIA_STARTED && bts.suspend_retry_us != 0 &&
+                   bt_suspend_due(now, bts.suspend_retry_us)) {
+            bts.suspend_retry_us = 0;   /* the refused suspend, now due */
+            bts_request_media_suspend();
+        } else if (!bts.want_stream && (bts.media == MEDIA_STARTED || bts.media == MEDIA_STARTING)) {
+            bts_request_media_suspend();
+        } else if (bts.media == MEDIA_STARTING && now > bts.media_deadline_us) {
             start_failed("no answer");
-        } else if (m.media == MEDIA_STOPPING && now > m.media_deadline_us) {
+        } else if (bts.media == MEDIA_STOPPING && now > bts.media_deadline_us) {
             ESP_LOGW(TAG, "no answer to the suspend request");
-            m.media = MEDIA_IDLE;
-            if (m.switch_pending) {
-                do_codec_switch();
+            bts.media = MEDIA_IDLE;
+            if (bts.switch_pending) {
+                bts_do_codec_switch();
             }
         }
-        if (m.media == MEDIA_STARTED && bt_stream_running()) {
+        if (bts.media == MEDIA_STARTED && bt_stream_running()) {
             /*
              * A link that stops taking audio while staying connected keeps
              * the speaker silent until the controller gives up on it, which
@@ -980,32 +613,43 @@ static void tick(void)
              */
             bt_source_stats_t ss;
             bt_stream_get_stats(&ss, false);
-            if (ss.packets_sent != m.stall_pkts || m.stall_since_us == 0) {
-                m.stall_pkts = ss.packets_sent;
-                m.stall_since_us = now;
-            } else if (now - m.stall_since_us > (int64_t)STALL_MS * 1000) {
+            if (ss.packets_sent != bts.stall_pkts || bts.stall_since_us == 0) {
+                bts.stall_pkts = ss.packets_sent;
+                bts.stall_since_us = now;
+            } else if (now - bts.stall_since_us > (int64_t)STALL_MS * 1000) {
                 ESP_LOGW(TAG, "the link takes no audio (%" PRIu32 " sends refused); reconnecting",
                          ss.send_fail_full);
-                m.stall_since_us = 0;
-                m.fast_retry = true;
-                stop_stream_task();
-                esp_a2d_source_disconnect_by_handle(m.conn);
-                m.m = M_DISCONNECTING;
+                bts.stall_since_us = 0;
+                bts.fast_retry = true;
+                bts_stop_stream_task();
+                esp_a2d_source_disconnect_by_handle(bts.conn);
+                bts.m = M_DISCONNECTING;
                 break;
             }
         } else {
-            m.stall_since_us = 0;
+            bts.stall_since_us = 0;
         }
-        if (now >= m.next_rssi_us && m.peer_valid) {
-            m.next_rssi_us = now + (int64_t)RSSI_PERIOD_MS * 1000;
-            esp_bt_gap_read_rssi_delta(m.peer);
-            bt_link_poll(m.peer);
+        if (bts.caps_wait_until_us != 0 && (bts.link_reported || now >= bts.caps_wait_until_us)) {
+            bts.caps_wait_until_us = 0;
+            bts.probe_waiting = false;
+            if (!bts.switch_pending && !bts.reconfig_pending) {
+                bts_apply_pref_on_link();
+                if (bts.m != M_CONNECTED) {
+                    break;
+                }
+            }
+        }
+        bts_follow_fpp(now);
+        if (now >= bts.next_rssi_us && bts.peer_valid) {
+            bts.next_rssi_us = now + (int64_t)RSSI_PERIOD_MS * 1000;
+            esp_bt_gap_read_rssi_delta(bts.peer);
+            bt_link_poll(bts.peer);
         }
         break;
     default:
         break;
     }
-    update_state();
+    bts_update_state();
 }
 
 /* --- A2DP events ------------------------------------------------------------------------ */
@@ -1016,75 +660,116 @@ static void on_conn_state(const esp_a2d_cb_param_t *p)
 
     switch (p->conn_stat.state) {
     case ESP_A2D_CONNECTION_STATE_CONNECTING:
-        if (m.m != M_PAGING) {
+        if (bts.m != M_PAGING) {
             ESP_LOGI(TAG, "incoming connection from " BDA_FMT, BDA_ARG(bda));
-            if (m.m == M_INQUIRY) {
+            if (bts.m == M_INQUIRY) {
                 esp_bt_gap_cancel_discovery();
             }
-            memcpy(m.peer, bda, 6);
-            m.peer_valid = true;
-            m.m = M_PAGING;
-            m.paging_since_us = now_us();
+            bts_disc_list_end(BT_DISC_WHY_INTERRUPTED, true);
+            memcpy(bts.peer, bda, 6);
+            bts.peer_valid = true;
+            bts.link_incoming = true;
+            bts.m = M_PAGING;
+            bts.paging_since_us = bts_now_us();
+#if CONFIG_BT_SOURCE_LINK_POLICY
+            bts_lp_sink_seen();
+#endif
         }
         break;
 
     case ESP_A2D_CONNECTION_STATE_CONNECTED:
-        memcpy(m.peer, bda, 6);
-        m.peer_valid = true;
-        portENTER_CRITICAL(&m.lock);
-        m.conn = p->conn_stat.conn_hdl;
-        portEXIT_CRITICAL(&m.lock);
-        m.mtu = p->conn_stat.audio_mtu;
+        memcpy(bts.peer, bda, 6);
+        bts.peer_valid = true;
+        portENTER_CRITICAL(&bts.lock);
+        bts.conn = p->conn_stat.conn_hdl;
+        portEXIT_CRITICAL(&bts.lock);
+        bts.mtu = p->conn_stat.audio_mtu;
         ESP_LOGI(TAG, "connected to " BDA_FMT ", conn %u, audio_mtu %u", BDA_ARG(bda),
                  p->conn_stat.conn_hdl, p->conn_stat.audio_mtu);
         if (!accept_peer(bda)) {
             ESP_LOGW(TAG, "not the target speaker; disconnecting");
-            esp_a2d_source_disconnect_by_handle(m.conn);
-            m.m = M_DISCONNECTING;
+            esp_a2d_source_disconnect_by_handle(bts.conn);
+            bts.m = M_DISCONNECTING;
             break;
         }
-        m.m = M_CONNECTED;
-        m.connects++;
-        m.backoff_ms = BACKOFF_MIN_MS;
-        m.auth_fails = 0;
-        m.media = MEDIA_IDLE;
-        m.start_failures = 0;
-        m.next_start_us = now_us() + (int64_t)MEDIA_START_DELAY_MS * 1000;
-        m.next_rssi_us = now_us() + 1000000;
-        if (m.found_valid && memcmp(m.found_addr, bda, 6) == 0 && !m.target_addr_valid) {
-            memcpy(m.mem_addr, bda, 6);
-            strlcpy(m.mem_name, m.found_name, sizeof(m.mem_name));
-            m.mem_valid = true;
-            m.found_valid = false;
-            bt_nvs_store_peer(bda, m.mem_name);
-            ESP_LOGI(TAG, "remembering " BDA_FMT " (\"%s\")", BDA_ARG(bda), m.mem_name);
+        bts.m = M_CONNECTED;
+        bts.connects++;
+        bt_probe_link_up(bda, bts.link_incoming);
+        bts.backoff_ms = BACKOFF_MIN_MS;
+        bts.auth_fails = 0;
+        bts.media = MEDIA_IDLE;
+        bts.start_failures = 0;
+        bts.next_start_us = bts_now_us() + (int64_t)MEDIA_START_DELAY_MS * 1000;
+        bts.next_rssi_us = bts_now_us() + 1000000;
+        if (bts.found_valid && memcmp(bts.found_addr, bda, 6) == 0 && !bts.target_addr_valid) {
+            memcpy(bts.mem_addr, bda, 6);
+            strlcpy(bts.mem_name, bts.found_name, sizeof(bts.mem_name));
+            bts.mem_valid = true;
+            bts.found_valid = false;
+            bt_nvs_store_peer(bda, bts.mem_name);
+            ESP_LOGI(TAG, "remembering " BDA_FMT " (\"%s\")", BDA_ARG(bda), bts.mem_name);
             bt_source_event_t evt = { .id = BT_SOURCE_EVT_PEER_FOUND };
             memcpy(evt.peer.addr, bda, 6);
-            strlcpy(evt.peer.name, m.mem_name, sizeof(evt.peer.name));
-            emit(&evt);
+            strlcpy(evt.peer.name, bts.mem_name, sizeof(evt.peer.name));
+            bts_emit(&evt);
         }
-        bt_link_on_connected(m.peer);
-        open_encoder();
-        apply_pref_on_link();
+        bt_link_on_connected(bts.peer);
+#if CONFIG_BT_SOURCE_LINK_POLICY
+        bts_lp_scan_on();
+        bts_lp.role_page = false;
+        bts_lp_sink_seen();
+        bcp_short_reset(&bts_lp.shrt);
+        bts_lp.next_second_us = 0;
+        {
+            bt_source_link_cfg_t lc;
+            bt_link_get_cfg(&lc);
+            bcp_role_set_enabled(&bts_lp.role, bts_role_reconnect && lc.master);
+        }
+        bts_lp_role_event(BCP_REC_LINK_UP);
+        bts_lp.hold = bcp_role_link_up(&bts_lp.role, bts_now_ms(), bts.link_incoming, bts_lp_rec_outcome());
+        if (bts_lp.hold) {
+            ESP_LOGI(TAG, "the speaker opened the link: stream start held until the role is known");
+        }
+#endif
+        bts.caps_wait_until_us = bts_now_us() + (int64_t)CAPS_WAIT_MS * 1000;
+        bool unusable;
+        if (!bts_open_encoder(&unusable) && unusable) {
+            bts.link_skip |= bts_id_bit(bts_id_of_ops(codec_for_mcc(&bts.cfg_mcc)));
+        }
+        bts_apply_pref_on_link();
         break;
 
     case ESP_A2D_CONNECTION_STATE_DISCONNECTING:
         ESP_LOGI(TAG, "disconnecting from " BDA_FMT, BDA_ARG(bda));
-        if (m.m == M_CONNECTED) {
-            stop_stream_task();
-            m.m = M_DISCONNECTING;
+        if (bts.m == M_CONNECTED) {
+            bts_stop_stream_task();
+            bts.m = M_DISCONNECTING;
         }
         break;
 
     case ESP_A2D_CONNECTION_STATE_DISCONNECTED: {
-        bool was_up = (m.m == M_CONNECTED || m.m == M_DISCONNECTING);
+        bool was_up = (bts.m == M_CONNECTED || bts.m == M_DISCONNECTING);
         ESP_LOGI(TAG, "disconnected from " BDA_FMT " (%s)", BDA_ARG(bda),
                  p->conn_stat.disc_rsn == ESP_A2D_DISC_RSN_NORMAL ? "normal" : "link loss");
         if (was_up) {
-            m.disconnects++;
+            bts.disconnects++;
+            bts.last_disc = p->conn_stat.disc_rsn == ESP_A2D_DISC_RSN_NORMAL ? 1 : 2;
         }
+#if CONFIG_BT_SOURCE_LINK_POLICY
+        if (was_up) {
+            bts_lp_sink_seen();   /* full pages again after a link loss */
+        } else if (bts_lp.role_page && bts.m == M_PAGING && !bts.link_incoming) {
+            ESP_LOGI(TAG, "the page of the role reconnect found no speaker");
+            bts_lp.role_page = false;
+            bcp_role_page_failed(&bts_lp.role);
+        }
+#endif
+        bts_stream_scan(false);
         link_down();
-        if (m.m == M_INQUIRY) {
+        /* No link at this moment: endpoint rates that waited for it apply now,
+         * before the speaker can open the next link itself. */
+        bts_apply_ldac_rates_now();
+        if (bts.m == M_INQUIRY) {
             break;  /* an incoming attempt failed while we keep searching */
         }
         retry_with_backoff();
@@ -1096,16 +781,21 @@ static void on_conn_state(const esp_a2d_cb_param_t *p)
 static void on_audio_cfg(const esp_a2d_cb_param_t *p)
 {
     char hex[64];
-    mcc_hex(&p->audio_cfg.mcc, hex, sizeof(hex));
-    ESP_LOGI(TAG, "negotiated configuration: %s (%s)", hex, bt_source_codec_name(codec_of(&p->audio_cfg.mcc)));
-    m.cfg_mcc = p->audio_cfg.mcc;
-    m.cfg_valid = true;
-    if (m.m == M_CONNECTED) {
+    bts_mcc_hex(&p->audio_cfg.mcc, hex, sizeof(hex));
+    ESP_LOGI(TAG, "negotiated configuration: %s (%s)", hex, bt_source_codec_name(bts_codec_of(&p->audio_cfg.mcc)));
+    bts.cfg_mcc = p->audio_cfg.mcc;
+    bts.cfg_valid = true;
+    bt_probe_cfg(&bts.cfg_mcc);
+    if (bts.m == M_CONNECTED) {
         /* reconfiguration of a live link */
-        stop_stream_task();
-        m.media = MEDIA_IDLE;
-        open_encoder();
-        m.next_start_us = now_us() + (int64_t)MEDIA_START_DELAY_MS * 1000;
+        bts_stop_stream_task();
+        bts.media = MEDIA_IDLE;
+        bool unusable;
+        if (!bts_open_encoder(&unusable) && unusable) {
+            bts.link_skip |= bts_id_bit(bts_id_of_ops(codec_for_mcc(&bts.cfg_mcc)));
+            bts_apply_pref_on_link();
+        }
+        bts.next_start_us = bts_now_us() + (int64_t)MEDIA_START_DELAY_MS * 1000;
     }
 }
 
@@ -1114,14 +804,16 @@ static void on_media_ack(const esp_a2d_cb_param_t *p)
     esp_a2d_media_ctrl_t cmd = p->media_ctrl_stat.cmd;
     esp_a2d_media_ctrl_ack_t st = p->media_ctrl_stat.status;
     ESP_LOGI(TAG, "media ack: cmd %d status %d", cmd, st);
-    if (cmd == ESP_A2D_MEDIA_CTRL_START && m.media == MEDIA_STARTING && st != ESP_A2D_MEDIA_CTRL_ACK_SUCCESS) {
+    if (cmd == ESP_A2D_MEDIA_CTRL_START && bts.media == MEDIA_STARTING && st != ESP_A2D_MEDIA_CTRL_ACK_SUCCESS) {
         start_failed(st == ESP_A2D_MEDIA_CTRL_ACK_BUSY ? "busy" : "refused");
-    } else if (cmd == ESP_A2D_MEDIA_CTRL_SUSPEND && m.media == MEDIA_STOPPING &&
+    } else if (cmd == ESP_A2D_MEDIA_CTRL_SUSPEND && bts.media == MEDIA_STOPPING &&
                st != ESP_A2D_MEDIA_CTRL_ACK_SUCCESS) {
-        ESP_LOGW(TAG, "suspend refused; retrying");
-        m.media = MEDIA_STARTED;
-        m.media_deadline_us = now_us() + 1000000;
-        request_media_suspend();
+        /* Refused while the start is still in progress: asking again at once only repeats it. */
+        bts.suspend_refusals++;
+        int64_t wait = bt_suspend_retry_wait_us(bts.suspend_refusals);
+        bts.suspend_retry_us = bts_now_us() + wait;
+        ESP_LOGW(TAG, "suspend refused (%u); asking again in %" PRId64 " ms", bts.suspend_refusals, wait / 1000);
+        bts.media = MEDIA_STARTED;
     }
 }
 
@@ -1129,39 +821,58 @@ static void on_audio_state(const esp_a2d_cb_param_t *p)
 {
     if (p->audio_stat.state == ESP_A2D_AUDIO_STATE_STARTED) {
         ESP_LOGI(TAG, "audio stream started");
-        m.media = MEDIA_STARTED;
-        m.start_failures = 0;
-        if (!m.want_stream || m.switch_pending) {
-            request_media_suspend();
+        bts.media = MEDIA_STARTED;
+        bts.start_failures = 0;
+        if (!bts.want_stream || bts.switch_pending) {
+            bts_request_media_suspend();
             return;
         }
-        if (m.enc == NULL) {
+        if (bts.enc == NULL) {
             ESP_LOGE(TAG, "stream started without an encoder; suspending");
-            request_media_suspend();
+            bts_request_media_suspend();
             return;
         }
-        bt_stream_params_t sp = {
-            .ops = m.ops,
-            .enc = m.enc,
-            .plan = m.plan,
-            .conn = m.conn,
-        };
-        bt_stream_start(&sp);
-        coex_hint(true);
+        if (!bts_prepare_encoder_for_stream()) {
+            bts_apply_pref_on_link();   /* the next codec; suspends the stream first */
+            if (bts.m == M_CONNECTED && bts.media == MEDIA_STARTED) {
+                bts_request_media_suspend();
+            }
+            return;
+        }
+        bts_start_stream_task();
     } else {
-        bool ours = (m.media == MEDIA_STOPPING);
+        bool ours = (bts.media == MEDIA_STOPPING);
         ESP_LOGI(TAG, "audio stream suspended (%s)", ours ? "by us" : "by the speaker");
-        stop_stream_task();
-        m.media = MEDIA_IDLE;
-        m.next_start_us = now_us() + (ours ? (int64_t)MEDIA_START_DELAY_MS * 1000 : 1000000);
-        if (m.switch_pending) {
-            do_codec_switch();
+        bts.suspend_refusals = 0;
+        bts.suspend_retry_us = 0;
+        bts_stop_stream_task();
+        bts.media = MEDIA_IDLE;
+        bts.next_start_us = bts_now_us() + (ours ? (int64_t)MEDIA_START_DELAY_MS * 1000 : 1000000);
+        if (bts.switch_pending) {
+            bts_do_codec_switch();
         }
     }
 }
 
 static void on_a2d(int event, const esp_a2d_cb_param_t *p)
 {
+#if CONFIG_BT_SOURCE_STANDIN
+    /* A speaker link comes up: the stand-in makes way for it (it never drops
+     * a real link). While it runs no page of the bridge is under way, so
+     * any link event is the speaker's; a stand-in still waiting for the
+     * end of a page gives up when that page connects. */
+    const bool conn_evt = event == ESP_A2D_CONNECTION_STATE_EVT;
+    const bool link_up = conn_evt && p->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED;
+    if ((STANDIN_ON() && (event == ESP_A2D_AUDIO_CFG_EVT ||
+                          (conn_evt && p->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTING) || link_up)) ||
+        (bts_standin_want && link_up)) {
+        bts_standin_want = false;
+        ESP_LOGW(TAG, "stand-in switched off: a speaker link comes up");
+        if (STANDIN_ON()) {
+            bts_standin_exit("a speaker link comes up");
+        }
+    }
+#endif
     switch (event) {
     case ESP_A2D_PROF_STATE_EVT:
         if (p->a2d_prof_stat.init_state == ESP_A2D_INIT_SUCCESS) {
@@ -1169,23 +880,23 @@ static void on_a2d(int event, const esp_a2d_cb_param_t *p)
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "vendor codec ops not registered: %s", esp_err_to_name(err));
             }
-            m.a2d_ready = true;
-            m.page_not_before_us = now_us() + (int64_t)BOOT_PAGE_DELAY_MS * 1000;
-            m.seps_dirty = true;
+            bts.a2d_ready = true;
+            bts.page_not_before_us = bts_now_us() + (int64_t)BOOT_PAGE_DELAY_MS * 1000;
+            bts.seps_dirty = true;
             ESP_LOGI(TAG, "A2DP source ready");
-            log_bonded();
+            bts_log_bonded();
             start_attempt();
         }
         break;
     case ESP_A2D_SEP_REG_STATE_EVT:
         ESP_LOGI(TAG, "endpoint SEID %u registration: %d", p->a2d_sep_reg_stat.seid, p->a2d_sep_reg_stat.reg_state);
-        if (m.seps_pending > 0) {
-            m.seps_pending--;
+        if (bts.seps_pending > 0) {
+            bts.seps_pending--;
         }
         if (p->a2d_sep_reg_stat.reg_state != ESP_A2D_SEP_REG_SUCCESS) {
-            m.seps_dirty = true;
-        } else if (m.seps_pending == 0) {
-            m.seps_dirty = false;
+            bts.seps_dirty = true;
+        } else if (bts.seps_pending == 0) {
+            bts.seps_dirty = false;
         }
         break;
     case ESP_A2D_CONNECTION_STATE_EVT:
@@ -1202,19 +913,32 @@ static void on_a2d(int event, const esp_a2d_cb_param_t *p)
         break;
     case ESP_A2D_SRC_SET_PREF_MCC_EVT:
         ESP_LOGI(TAG, "set_pref_mcc result: %d", p->a2d_set_pref_mcc_stat.set_status);
-        m.reconfig_pending = false;
-        if (p->a2d_set_pref_mcc_stat.set_status != ESP_BT_STATUS_SUCCESS && m.m == M_CONNECTED) {
-            ESP_LOGW(TAG, "the speaker refused the reconfiguration; reconnecting with new endpoints");
-            m.fast_retry = true;
-            esp_a2d_source_disconnect_by_handle(m.conn);
-            m.m = M_DISCONNECTING;
+        bts.reconfig_pending = false;
+        if (bts.sbc_tune_inflight && p->a2d_set_pref_mcc_stat.set_status != ESP_BT_STATUS_SUCCESS) {
+            /* Not asked again on the next links: they keep the stack's joint stereo. */
+            bts.sbc_tune_refused = true;
+            ESP_LOGW(TAG, "SBC settings refused; joint stereo until the setting changes");
         }
-        m.next_start_us = now_us() + (int64_t)MEDIA_START_DELAY_MS * 1000;
+        bts.sbc_tune_inflight = false;
+        if (p->a2d_set_pref_mcc_stat.set_status != ESP_BT_STATUS_SUCCESS && bts.m == M_CONNECTED) {
+            ESP_LOGW(TAG, "the speaker refused the reconfiguration; reconnecting with new endpoints");
+            bts.fast_retry = true;
+            esp_a2d_source_disconnect_by_handle(bts.conn);
+            bts.m = M_DISCONNECTING;
+        }
+        bts.next_start_us = bts_now_us() + (int64_t)MEDIA_START_DELAY_MS * 1000;
         break;
     case ESP_A2D_REPORT_SNK_CODEC_CAPS_EVT: {
         char hex[64];
-        mcc_hex(&p->a2d_report_snk_codec_caps_stat.mcc, hex, sizeof(hex));
+        bts_mcc_hex(&p->a2d_report_snk_codec_caps_stat.mcc, hex, sizeof(hex));
         ESP_LOGI(TAG, "speaker endpoint chosen, its capability: %s", hex);
+        if (p->a2d_report_snk_codec_caps_stat.mcc.type == ESP_A2D_MCT_SBC) {
+            bts.sbc_peer = p->a2d_report_snk_codec_caps_stat.mcc.cie.sbc_info;
+            bts.sbc_peer_valid = true;
+            if (!codec_sbc_tune_is_default(&bts.sbc_tune)) {
+                bts_apply_pref_on_link();   /* the SBC settings need the speaker's capability */
+            }
+        }
         break;
     }
     case ESP_A2D_REPORT_SNK_DELAY_VALUE_EVT:
@@ -1227,343 +951,60 @@ static void on_a2d(int event, const esp_a2d_cb_param_t *p)
     }
 }
 
-/* --- AVRCP events ----------------------------------------------------------------------- */
-
-static uint8_t vol_to_pct(uint8_t v127)
-{
-    return (uint8_t)(((unsigned)(v127 > 127 ? 127 : v127) * 100u + 63u) / 127u);
-}
-
-static void set_abs_vol(bool on)
-{
-    portENTER_CRITICAL(&m.lock);
-    bool changed = m.abs_vol != on;
-    m.abs_vol = on;
-    portEXIT_CRITICAL(&m.lock);
-    if (changed) {
-        bt_source_event_t evt = { .id = BT_SOURCE_EVT_ABS_VOLUME, .abs_volume_supported = on };
-        emit(&evt);
-    }
-}
-
-static void on_avrc_ct(int event, const avrc_ct_msg_t *p)
-{
-    switch (event) {
-    case ESP_AVRC_CT_CONNECTION_STATE_EVT:
-        ESP_LOGI(TAG, "AVRCP controller %s", p->connected ? "connected" : "disconnected");
-        portENTER_CRITICAL(&m.lock);
-        m.avrc_hdl = p->connected ? p->conn_hdl : ESP_AVRC_INVALID_CONN_HDL;
-        portEXIT_CRITICAL(&m.lock);
-        if (p->connected) {
-            esp_avrc_ct_send_get_rn_capabilities_cmd_by_handle(p->conn_hdl, TL_GET_CAPS);
-        } else {
-            set_abs_vol(false);
-        }
-        break;
-    case ESP_AVRC_CT_REMOTE_FEATURES_EVT:
-        ESP_LOGI(TAG, "AVRCP speaker features 0x%" PRIx32 ", target flags 0x%x", p->feat_mask,
-                 p->tg_feat_flag);
-        break;
-    case ESP_AVRC_CT_GET_RN_CAPABILITIES_RSP_EVT: {
-        esp_avrc_rn_evt_cap_mask_t caps = p->evt_set;
-        bool vol = esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_TEST, &caps, ESP_AVRC_RN_VOLUME_CHANGE);
-        ESP_LOGI(TAG, "AVRCP speaker notifications 0x%x, absolute volume %s", caps.bits, vol ? "yes" : "no");
-        set_abs_vol(vol);
-        if (vol) {
-            esp_avrc_ct_send_register_notification_cmd_by_handle(p->conn_hdl, TL_RN_VOLUME,
-                                                                 ESP_AVRC_RN_VOLUME_CHANGE, 0);
-        }
-        break;
-    }
-    case ESP_AVRC_CT_CHANGE_NOTIFY_EVT:
-        if (p->event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
-            uint8_t pct = vol_to_pct(p->volume);
-            ESP_LOGI(TAG, "speaker volume %u/127 (%u %%)", p->volume, pct);
-            bt_source_event_t evt = { .id = BT_SOURCE_EVT_REMOTE_VOLUME, .volume = pct };
-            emit(&evt);
-            /* a notification is one-shot: register again for the next change */
-            esp_avrc_ct_send_register_notification_cmd_by_handle(p->conn_hdl, TL_RN_VOLUME,
-                                                                 ESP_AVRC_RN_VOLUME_CHANGE, 0);
-        }
-        break;
-    case ESP_AVRC_CT_SET_ABSOLUTE_VOLUME_RSP_EVT: {
-        uint8_t pct = vol_to_pct(p->volume);
-        ESP_LOGI(TAG, "speaker set volume to %u/127 (%u %%)", p->volume, pct);
-        bt_source_event_t evt = { .id = BT_SOURCE_EVT_REMOTE_VOLUME, .volume = pct };
-        emit(&evt);
-        break;
-    }
-    default:
-        ESP_LOGD(TAG, "AVRCP controller event %d", event);
-        break;
-    }
-}
-
-static void on_avrc_tg(int event, const esp_avrc_tg_cb_param_t *p)
-{
-    switch (event) {
-    case ESP_AVRC_TG_CONNECTION_STATE_EVT:
-        ESP_LOGI(TAG, "AVRCP target %s", p->conn_stat.connected ? "connected" : "disconnected");
-        break;
-    case ESP_AVRC_TG_REMOTE_FEATURES_EVT:
-        ESP_LOGI(TAG, "AVRCP speaker as controller: features 0x%" PRIx32 ", flags 0x%x", p->rmt_feats.feat_mask,
-                 p->rmt_feats.ct_feat_flag);
-        break;
-    case ESP_AVRC_TG_PASSTHROUGH_CMD_EVT: {
-        ESP_LOGI(TAG, "speaker button 0x%02x %s", p->psth_cmd.key_code,
-                 p->psth_cmd.key_state ? "released" : "pressed");
-        if (p->psth_cmd.key_state != 0) {
-            break;
-        }
-        bt_source_button_t b;
-        switch (p->psth_cmd.key_code) {
-        case ESP_AVRC_PT_CMD_PLAY:     b = BT_SOURCE_BUTTON_PLAY; break;
-        case ESP_AVRC_PT_CMD_PAUSE:    b = BT_SOURCE_BUTTON_PAUSE; break;
-        case ESP_AVRC_PT_CMD_STOP:     b = BT_SOURCE_BUTTON_STOP; break;
-        case ESP_AVRC_PT_CMD_FORWARD:  b = BT_SOURCE_BUTTON_NEXT; break;
-        case ESP_AVRC_PT_CMD_BACKWARD: b = BT_SOURCE_BUTTON_PREVIOUS; break;
-        case ESP_AVRC_PT_CMD_VOL_UP:   b = BT_SOURCE_BUTTON_VOLUME_UP; break;
-        case ESP_AVRC_PT_CMD_VOL_DOWN: b = BT_SOURCE_BUTTON_VOLUME_DOWN; break;
-        default: return;
-        }
-        bt_source_event_t evt = { .id = BT_SOURCE_EVT_BUTTON, .button = b };
-        emit(&evt);
-        break;
-    }
-    case ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT: {
-        uint8_t pct = vol_to_pct(p->set_abs_vol.volume);
-        ESP_LOGI(TAG, "speaker sent absolute volume %u/127", p->set_abs_vol.volume);
-        bt_source_event_t evt = { .id = BT_SOURCE_EVT_REMOTE_VOLUME, .volume = pct };
-        emit(&evt);
-        break;
-    }
-    case ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT:
-        ESP_LOGI(TAG, "speaker registered for notification %u", p->reg_ntf.event_id);
-        break;
-    default:
-        ESP_LOGD(TAG, "AVRCP target event %d", event);
-        break;
-    }
-}
-
-/* --- GAP and API messages --------------------------------------------------------------------- */
-
-static void on_disc_res(const msg_t *msg)
-{
-    if (m.m != M_INQUIRY) {
-        return;
-    }
-    bool match = name_matches(msg->disc.name, m.target_name);
-    /* one line per device and inquiry; the controller reports a device several times */
-    for (unsigned i = 0; i < m.seen_n; i++) {
-        if (memcmp(m.seen[i], msg->disc.bda, 6) == 0 && !match) {
-            return;
-        }
-    }
-    if (m.seen_n < sizeof(m.seen) / sizeof(m.seen[0]) && msg->disc.name[0] != '\0') {
-        memcpy(m.seen[m.seen_n++], msg->disc.bda, 6);
-    }
-    ESP_LOGI(TAG, "found " BDA_FMT " \"%s\" cod 0x%06" PRIx32 " rssi %d%s", BDA_ARG(msg->disc.bda), msg->disc.name,
-             msg->disc.cod, msg->disc.rssi, match ? "  <- target" : "");
-    if (match && !m.found_valid) {
-        memcpy(m.found_addr, msg->disc.bda, 6);
-        strlcpy(m.found_name, msg->disc.name, sizeof(m.found_name));
-        m.found_valid = true;
-        esp_bt_gap_cancel_discovery();
-    }
-}
-
-static void on_disc_state(bool started)
-{
-    if (started || m.m != M_INQUIRY) {
-        return;
-    }
-    if (m.found_valid) {
-        page(m.found_addr);
-    } else {
-        ESP_LOGI(TAG, "speaker not found; searching again in %d s", INQUIRY_PAUSE_MS / 1000);
-        schedule_retry(INQUIRY_PAUSE_MS);
-    }
-}
+/* --- GAP messages ------------------------------------------------------------------------------ */
 
 static void on_auth(const msg_t *msg)
 {
     if (msg->auth.stat == ESP_BT_STATUS_SUCCESS) {
-        m.auth_fails = 0;
+        bts.auth_fails = 0;
         return;
     }
-    if (memcmp(m.auth_fail_addr, msg->auth.bda, 6) != 0) {
-        memcpy(m.auth_fail_addr, msg->auth.bda, 6);
-        m.auth_fails = 0;
+    if (memcmp(bts.auth_fail_addr, msg->auth.bda, 6) != 0) {
+        memcpy(bts.auth_fail_addr, msg->auth.bda, 6);
+        bts.auth_fails = 0;
     }
-    if (++m.auth_fails >= AUTH_FAILS_UNBOND && is_bonded(msg->auth.bda)) {
+    if (++bts.auth_fails >= AUTH_FAILS_UNBOND && is_bonded(msg->auth.bda)) {
         esp_bd_addr_t a;
         memcpy(a, msg->auth.bda, 6);
         ESP_LOGW(TAG, "authentication with " BDA_FMT " keeps failing: removing the stored pairing; "
                       "the speaker has to be in pairing mode for the next attempt", BDA_ARG(a));
         esp_bt_gap_remove_bond_device(a);
-        m.auth_fails = 0;
+        bts.auth_fails = 0;
     }
 }
 
 static void on_acl(const msg_t *msg)
 {
+#if CONFIG_BT_SOURCE_LINK_POLICY
+    /* ACL links of every device: a second one is a condition of the coexistence policy. */
+    if (msg->acl.up) {
+        bts_lp.acl_links++;
+    } else if (bts_lp.acl_links > 0) {
+        bts_lp.acl_links--;
+    }
+    portENTER_CRITICAL(&bts.lock);
+    bts_lp.radio.acl_links = bts_lp.acl_links;
+    portEXIT_CRITICAL(&bts.lock);
+#endif
     uint8_t t[6];
-    if (!current_target(t) || memcmp(t, msg->acl.bda, 6) != 0) {
+    if (!bts_current_target(t) || memcmp(t, msg->acl.bda, 6) != 0) {
         return;
     }
-    if (msg->acl.up && (m.m == M_WAIT || m.m == M_IDLE)) {
+#if CONFIG_BT_SOURCE_LINK_POLICY
+    bts_lp.target_acl = msg->acl.up;
+#endif
+    if (msg->acl.up && (bts.m == M_WAIT || bts.m == M_IDLE)) {
         /* not our page: the speaker is connecting to us */
-        m.page_not_before_us = now_us() + (int64_t)INCOMING_GRACE_MS * 1000;
+        bts.page_not_before_us = bts_now_us() + (int64_t)INCOMING_GRACE_MS * 1000;
         ESP_LOGI(TAG, "the speaker is connecting to us; not paging for %d s", INCOMING_GRACE_MS / 1000);
-    } else if (!msg->acl.up && m.m != M_CONNECTED && m.m != M_PAGING) {
-        m.page_not_before_us = 0;
-    }
-}
-
-/*
- * A new pipe (bt_source task). The stream task is stopped first, so it no
- * longer reads the old pipe when the caller frees it. Same rate: the
- * stream restarts at once with the new pipe (a new sample width only
- * changes what the encoder is fed). New rate: the endpoints must change,
- * so a live link is dropped and connected again with them.
- */
-static void set_pipe(audio_pipe_t *pipe)
-{
-    bool was_running = bt_stream_running();
-    stop_stream_task();
-    bt_stream_set_pipe(pipe);
-    uint32_t rate = pipe != NULL ? audio_pipe_rate(pipe) : m.rate;
-    portENTER_CRITICAL(&m.lock);
-    m.pipe_bits = pipe != NULL ? audio_pipe_bits(pipe) : 16;
-    portEXIT_CRITICAL(&m.lock);
-    if (rate != m.rate) {
-        ESP_LOGI(TAG, "audio now at %" PRIu32 " Hz (was %" PRIu32 " Hz)", rate, m.rate);
-        portENTER_CRITICAL(&m.lock);
-        m.rate = rate;
-        portEXIT_CRITICAL(&m.lock);
-        if (!seps_match_pref()) {
-            m.seps_dirty = true;
+#if CONFIG_BT_SOURCE_LINK_POLICY
+        bts_lp_sink_seen();
+#endif
+    } else if (!msg->acl.up && bts.m != M_CONNECTED && bts.m != M_PAGING) {
+        bts.page_not_before_us = 0;
+        if (bt_probe_active() && bts.m == M_WAIT) {
+            bts.next_try_us = bts_now_us();   /* the probe's page waited for this */
         }
-        if (m.m == M_CONNECTED) {
-            ESP_LOGI(TAG, "reconnecting with endpoints at %" PRIu32 " Hz", rate);
-            m.fast_retry = true;
-            esp_a2d_source_disconnect_by_handle(m.conn);
-            m.m = M_DISCONNECTING;
-        }
-        return;
-    }
-    if (was_running && m.media == MEDIA_STARTED && m.enc != NULL && m.want_stream && !m.switch_pending) {
-        bt_stream_params_t sp = {
-            .ops = m.ops,
-            .enc = m.enc,
-            .plan = m.plan,
-            .conn = m.conn,
-        };
-        bt_stream_start(&sp);
-        coex_hint(true);
-    }
-    ESP_LOGI(TAG, "pipe replaced: %" PRIu32 " Hz, %u-bit", rate, m.pipe_bits);
-}
-
-static void drop_link_if_connected(void)
-{
-    if (m.m == M_CONNECTED) {
-        stop_stream_task();
-        esp_a2d_source_disconnect_by_handle(m.conn);
-        m.m = M_DISCONNECTING;
-    }
-}
-
-static void on_api(const msg_t *msg)
-{
-    switch (msg->type) {
-    case MSG_SET_TARGET: {
-        m.target_addr_valid = msg->target.has_addr;
-        if (msg->target.has_addr) {
-            memcpy(m.target_addr, msg->target.addr, 6);
-        }
-        strlcpy(m.target_name, msg->target.name, sizeof(m.target_name));
-        ESP_LOGI(TAG, "target: %s" BDA_FMT " name \"%s\"", msg->target.has_addr ? "" : "(no address) ",
-                 BDA_ARG(msg->target.addr), m.target_name);
-        uint8_t t[6];
-        bool have = current_target(t);
-        if ((m.m == M_CONNECTED) && (!have || memcmp(t, m.peer, 6) != 0)) {
-            drop_link_if_connected();
-        } else if (m.m == M_INQUIRY) {
-            esp_bt_gap_cancel_discovery();
-            schedule_retry(0);
-        } else if (m.m == M_IDLE || m.m == M_WAIT) {
-            schedule_retry(0);
-            m.backoff_ms = BACKOFF_MIN_MS;
-        }
-        break;
-    }
-    case MSG_SCAN:
-        bt_nvs_forget_peer();
-        m.mem_valid = false;
-        m.found_valid = false;
-        ESP_LOGI(TAG, "forgot the remembered address; searching by name");
-        if (m.m == M_CONNECTED && !m.target_addr_valid) {
-            drop_link_if_connected();
-        } else if (m.m == M_IDLE || m.m == M_WAIT) {
-            schedule_retry(0);
-        }
-        break;
-    case MSG_PAIRING:
-        if (msg->u32 == 0) {
-            m.discoverable_until_us = 0;
-            esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
-            ESP_LOGI(TAG, "pairing window closed");
-        } else {
-            m.discoverable_until_us = now_us() + (int64_t)msg->u32 * 1000000;
-            esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
-            ESP_LOGI(TAG, "discoverable as \"%s\" for %" PRIu32 " s", m.device_name, msg->u32);
-        }
-        break;
-    case MSG_DISCONNECT:
-        if (m.m == M_CONNECTED) {
-            ESP_LOGI(TAG, "disconnecting on request");
-            drop_link_if_connected();
-        }
-        break;
-    case MSG_STREAM:
-        m.want_stream = msg->b;
-        ESP_LOGI(TAG, "audio %s", msg->b ? "wanted" : "not wanted");
-        if (msg->b) {
-            m.next_start_us = now_us();
-            m.start_failures = 0;
-        }
-        break;
-    case MSG_LINK_CFG:
-        bt_link_apply_tx_power();
-        bt_link_apply_afh();
-        if (m.m == M_CONNECTED) {
-            bt_link_apply_pkt_types(m.peer);
-            bt_link_apply_role(m.peer);
-        }
-        break;
-    case MSG_LINK_INFO:
-        if (m.m == M_CONNECTED) {
-            bt_link_log_info(m.peer);
-        } else {
-            ESP_LOGI(TAG, "no link");
-        }
-        break;
-    case MSG_PIPE:
-        set_pipe(msg->pipe);
-        xSemaphoreGive(m.pipe_done);
-        break;
-    case MSG_CODEC_PREF:
-        m.pref = (bt_source_codec_pref_t)msg->u32;
-        ESP_LOGI(TAG, "codec preference: %s", bt_source_codec_pref_name(m.pref));
-        if (!seps_match_pref()) {
-            m.seps_dirty = true;
-        }
-        apply_pref_on_link();
-        break;
-    default:
-        break;
     }
 }
 
@@ -1572,24 +1013,23 @@ static void bt_source_task(void *arg)
     (void)arg;
     msg_t msg;
     for (;;) {
-        if (xQueueReceive(m.q, &msg, pdMS_TO_TICKS(TICK_MS)) == pdTRUE) {
+        if (xQueueReceive(bts.q, &msg, pdMS_TO_TICKS(TICK_MS)) == pdTRUE) {
             switch (msg.type) {
             case MSG_A2D:        on_a2d(msg.event, &msg.a2d); break;
-            case MSG_AVRC_CT:    on_avrc_ct(msg.event, &msg.ct); break;
-            case MSG_AVRC_TG:    on_avrc_tg(msg.event, &msg.tg); break;
-            case MSG_DISC_RES:   on_disc_res(&msg); break;
-            case MSG_DISC_STATE: on_disc_state(msg.b); break;
+            case MSG_AVRC_CT:    bts_on_avrc_ct(msg.event, &msg.ct); break;
+            case MSG_AVRC_TG:    bts_on_avrc_tg(msg.event, &msg.tg); break;
+            case MSG_DISC_RES:   bts_on_disc_res(&msg); break;
+            case MSG_DISC_STATE: bts_on_disc_state(msg.b); break;
             case MSG_AUTH:       on_auth(&msg); break;
             case MSG_ACL:        on_acl(&msg); break;
             case MSG_SNK_CAPS:
-                m.peer_has_aptx = msg.caps.has_aptx;
-                m.peer_has_aptx_hd = msg.caps.has_aptx_hd;
+                bts_note_sink_caps(&msg);
                 /* the list normally precedes the connection; if it follows, act on it now */
-                if (!m.switch_pending && !m.reconfig_pending) {
-                    apply_pref_on_link();
+                if (!bts.switch_pending && !bts.reconfig_pending) {
+                    bts_apply_pref_on_link();
                 }
                 break;
-            default:             on_api(&msg); break;
+            default:             bts_on_api(&msg); break;
             }
         }
         tick();
@@ -1602,30 +1042,56 @@ static void log_all_sink_caps(const esp_a2d_cb_param_t *p)
 {
     const struct a2d_report_snk_all_codec_caps_param *c = &p->a2d_report_snk_all_codec_caps_stat;
     msg_t msg = { .type = MSG_SNK_CAPS };
-    ESP_LOGI(TAG, "speaker endpoints usable by this stack: %u", c->sep_num);
+    portENTER_CRITICAL(&bts.lock);
+    uint32_t rate = bts.rate;
+    portEXIT_CRITICAL(&bts.lock);
+    rate = bt_probe_rate(rate);
+    msg.caps.n_eps = (uint8_t)c->sep_num;
+    /* The stack lists only the sink endpoints it examined and kept: one the
+       speaker reports in use (held by another source) is never asked for its
+       codec, and a vendor codec without a local endpoint is dropped. With the
+       stack's APPL trace at debug level, the stack logs every endpoint of the
+       discovery. */
+    ESP_LOGI(TAG, "speaker endpoints usable by this stack: %u (endpoints in use or of codecs not registered here "
+                  "are not listed)", c->sep_num);
     for (unsigned i = 0; i < c->sep_num; i++) {
         const esp_a2d_mcc_t *mcc = &c->sep_mcc[i].mcc;
         char hex[64];
-        mcc_hex(mcc, hex, sizeof(hex));
+        bts_mcc_hex(mcc, hex, sizeof(hex));
         const char *kind = "other";
+        const char *note = "";
         if (mcc->type == ESP_A2D_MCT_SBC) {
             kind = "SBC";
             msg.caps.has_sbc = true;
         } else if (mcc->type == ESP_A2D_MCT_M24) {
             kind = "AAC";
+#if CODEC_AAC_ENABLED
+            /* An AAC build sees the speaker's AAC endpoint on every link, with or without a local one. */
+            msg.caps.aac_present = true;
+            codec_aac_mcc_octets(mcc, msg.caps.aac_value);
+            if (!codec_aac_peer_usable(msg.caps.aac_value, rate)) {
+                note = " (not usable: MPEG-2 AAC LC, the rate and two channels needed)";
+            }
+#endif
         } else if (mcc->type == ESP_A2D_MCT_NON_A2DP) {
             const codec_ops_t *ops = codec_for_mcc(mcc);
             kind = ops != NULL ? ops->name : "vendor";
-            if (ops == &codec_aptx_ops) {
-                msg.caps.has_aptx = true;
+            codec_id_t id = bts_id_of_ops(ops);
+            esp_a2d_mcc_t cfg;
+            const esp_a2d_mcc_t *local = ops != NULL ? codec_local_caps(ops, rate) : NULL;
+            /* present, and a configuration at our rate exists */
+            if (id != CODEC_ID_COUNT && local != NULL && codec_vendor_select_cfg(local, mcc, &cfg)) {
+                msg.caps.reported |= CODEC_ID_BIT(id);
+                if (id == CODEC_ID_LDAC && mcc->cie.vendor_info.value_len >= 2) {
+                    msg.caps.ldac_value[0] = mcc->cie.vendor_info.value[0];
+                    msg.caps.ldac_value[1] = mcc->cie.vendor_info.value[1];
+                }
+            } else if (id != CODEC_ID_COUNT) {
+                note = " (no configuration at our rate)";
             }
-#if CODEC_APTX_HD_ENABLED
-            if (ops == &codec_aptx_hd_ops) {
-                msg.caps.has_aptx_hd = true;
-            }
-#endif
         }
-        ESP_LOGI(TAG, "  speaker SEID %u: %s  [%s]", c->sep_mcc[i].seid, kind, hex);
+        ESP_LOGI(TAG, "  speaker SEID %u: codec type 0x%02x %s%s  [%s]", c->sep_mcc[i].seid, (unsigned)mcc->type,
+                 kind, note, hex);
         if (mcc->type == ESP_A2D_MCT_SBC) {
             const esp_a2d_cie_sbc_t *s = &mcc->cie.sbc_info;
             ESP_LOGI(TAG, "    SBC sf 0x%x ch 0x%x blocks 0x%x subbands 0x%x alloc 0x%x bitpool %u..%u",
@@ -1638,7 +1104,7 @@ static void log_all_sink_caps(const esp_a2d_cb_param_t *p)
                      v->codec_id[1], v->value_len, v->value_len ? v->value[0] : 0);
         }
     }
-    post(&msg);
+    bts_post(&msg);
 }
 
 static void a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
@@ -1650,86 +1116,7 @@ static void a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
     }
     msg_t msg = { .type = MSG_A2D, .event = event };
     msg.a2d = *param;
-    post(&msg);
-}
-
-static void avrc_ct_cb(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *param)
-{
-    msg_t msg = { .type = MSG_AVRC_CT, .event = event };
-    avrc_ct_msg_t *c = &msg.ct;
-    switch (event) {
-    case ESP_AVRC_CT_CONNECTION_STATE_EVT:
-        c->connected = param->conn_stat.connected;
-        c->conn_hdl = param->conn_stat.conn_hdl;
-        break;
-    case ESP_AVRC_CT_REMOTE_FEATURES_EVT:
-        c->feat_mask = param->rmt_feats.feat_mask;
-        c->tg_feat_flag = param->rmt_feats.tg_feat_flag;
-        c->conn_hdl = param->rmt_feats.conn_hdl;
-        break;
-    case ESP_AVRC_CT_GET_RN_CAPABILITIES_RSP_EVT:
-        c->evt_set = param->get_rn_caps_rsp.evt_set;
-        c->conn_hdl = param->get_rn_caps_rsp.conn_hdl;
-        break;
-    case ESP_AVRC_CT_CHANGE_NOTIFY_EVT:
-        c->event_id = param->change_ntf.event_id;
-        c->volume = param->change_ntf.event_parameter.volume;
-        c->conn_hdl = param->change_ntf.conn_hdl;
-        break;
-    case ESP_AVRC_CT_SET_ABSOLUTE_VOLUME_RSP_EVT:
-        c->volume = param->set_volume_rsp.volume;
-        c->conn_hdl = param->set_volume_rsp.conn_hdl;
-        break;
-    default:
-        break;
-    }
-    post(&msg);
-}
-
-static void avrc_tg_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *param)
-{
-    msg_t msg = { .type = MSG_AVRC_TG, .event = event };
-    msg.tg = *param;
-    post(&msg);
-}
-
-static void disc_res_to_msg(const esp_bt_gap_cb_param_t *param, msg_t *msg)
-{
-    memcpy(msg->disc.bda, param->disc_res.bda, 6);
-    msg->disc.rssi = -128;
-    for (int i = 0; i < param->disc_res.num_prop; i++) {
-        const esp_bt_gap_dev_prop_t *p = &param->disc_res.prop[i];
-        switch (p->type) {
-        case ESP_BT_GAP_DEV_PROP_COD:
-            msg->disc.cod = *(const uint32_t *)p->val;
-            break;
-        case ESP_BT_GAP_DEV_PROP_RSSI:
-            msg->disc.rssi = *(const int8_t *)p->val;
-            break;
-        case ESP_BT_GAP_DEV_PROP_BDNAME:
-            if (msg->disc.name[0] == '\0') {
-                size_t n = (size_t)p->len < sizeof(msg->disc.name) - 1 ? (size_t)p->len : sizeof(msg->disc.name) - 1;
-                memcpy(msg->disc.name, p->val, n);
-                msg->disc.name[n] = '\0';
-            }
-            break;
-        case ESP_BT_GAP_DEV_PROP_EIR: {
-            uint8_t len = 0;
-            uint8_t *n = esp_bt_gap_resolve_eir_data(p->val, ESP_BT_EIR_TYPE_CMPL_LOCAL_NAME, &len);
-            if (n == NULL) {
-                n = esp_bt_gap_resolve_eir_data(p->val, ESP_BT_EIR_TYPE_SHORT_LOCAL_NAME, &len);
-            }
-            if (n != NULL) {
-                size_t c = len < sizeof(msg->disc.name) - 1 ? len : sizeof(msg->disc.name) - 1;
-                memcpy(msg->disc.name, n, c);
-                msg->disc.name[c] = '\0';
-            }
-            break;
-        }
-        default:
-            break;
-        }
-    }
+    bts_post(&msg);
 }
 
 static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
@@ -1737,13 +1124,13 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
     switch (event) {
     case ESP_BT_GAP_DISC_RES_EVT: {
         msg_t msg = { .type = MSG_DISC_RES };
-        disc_res_to_msg(param, &msg);
-        post(&msg);
+        bts_disc_res_to_msg(param, &msg);
+        bts_post(&msg);
         break;
     }
     case ESP_BT_GAP_DISC_STATE_CHANGED_EVT: {
         msg_t msg = { .type = MSG_DISC_STATE, .b = param->disc_st_chg.state == ESP_BT_GAP_DISCOVERY_STARTED };
-        post(&msg);
+        bts_post(&msg);
         break;
     }
     case ESP_BT_GAP_AUTH_CMPL_EVT: {
@@ -1757,7 +1144,7 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
         msg_t msg = { .type = MSG_AUTH };
         memcpy(msg.auth.bda, param->auth_cmpl.bda, 6);
         msg.auth.stat = param->auth_cmpl.stat;
-        post(&msg);
+        bts_post(&msg);
         break;
     }
     case ESP_BT_GAP_PIN_REQ_EVT: {
@@ -1780,10 +1167,10 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
         esp_bt_gap_ssp_passkey_reply(param->key_req.bda, true, 0);
         break;
     case ESP_BT_GAP_READ_RSSI_DELTA_EVT:
-        portENTER_CRITICAL(&m.lock);
-        m.rssi_valid = param->read_rssi_delta.stat == ESP_BT_STATUS_SUCCESS;
-        m.rssi = param->read_rssi_delta.rssi_delta;
-        portEXIT_CRITICAL(&m.lock);
+        portENTER_CRITICAL(&bts.lock);
+        bts.rssi_valid = param->read_rssi_delta.stat == ESP_BT_STATUS_SUCCESS;
+        bts.rssi = param->read_rssi_delta.rssi_delta;
+        portEXIT_CRITICAL(&bts.lock);
         break;
     case ESP_BT_GAP_ACL_PKT_TYPE_CHANGED_EVT:
     case ESP_BT_GAP_SET_AFH_CHANNELS_EVT:
@@ -1799,7 +1186,7 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
             msg_t msg = { .type = MSG_ACL };
             memcpy(msg.acl.bda, param->acl_conn_cmpl_stat.bda, 6);
             msg.acl.up = true;
-            post(&msg);
+            bts_post(&msg);
         }
         break;
     }
@@ -1809,7 +1196,7 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
         msg_t msg = { .type = MSG_ACL };
         memcpy(msg.acl.bda, param->acl_disconn_cmpl_stat.bda, 6);
         msg.acl.up = false;
-        post(&msg);
+        bts_post(&msg);
         break;
     }
     default:
@@ -1831,42 +1218,102 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
 
 esp_err_t bt_source_init(const bt_source_config_t *cfg)
 {
-    if (cfg == NULL || m.q != NULL) {
+    if (cfg == NULL || bts.q != NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    m.event_cb = cfg->event_cb;
-    m.event_ctx = cfg->event_ctx;
-    strlcpy(m.device_name, cfg->device_name ? cfg->device_name : BT_SOURCE_DEFAULT_DEVICE_NAME,
-            sizeof(m.device_name));
-    strlcpy(m.target_name, cfg->target_name ? cfg->target_name : "", sizeof(m.target_name));
+#if CONFIG_BT_LOG_APPL_TRACE_LEVEL_DEBUG
+    /* The stack's per-endpoint discovery lines are debug lines of this tag. */
+    esp_log_level_set("BT_APPL", ESP_LOG_DEBUG);
+#endif
+    bts.event_cb = cfg->event_cb;
+    bts.event_ctx = cfg->event_ctx;
+    strlcpy(bts.device_name, cfg->device_name ? cfg->device_name : BT_SOURCE_DEFAULT_DEVICE_NAME,
+            sizeof(bts.device_name));
+    strlcpy(bts.target_name, cfg->target_name ? cfg->target_name : "", sizeof(bts.target_name));
     if (cfg->target_addr != NULL) {
-        memcpy(m.target_addr, cfg->target_addr, 6);
-        m.target_addr_valid = true;
+        memcpy(bts.target_addr, cfg->target_addr, 6);
+        bts.target_addr_valid = true;
     }
-    m.pref = cfg->codec_pref > BT_SOURCE_CODEC_PREF_APTX_HD ? BT_SOURCE_CODEC_PREF_AUTO : cfg->codec_pref;
-    m.rate = cfg->pipe != NULL ? audio_pipe_rate(cfg->pipe) : CODEC_RATE_44K;
-    m.pipe_bits = cfg->pipe != NULL ? audio_pipe_bits(cfg->pipe) : 16;
-    if (m.rate != CODEC_RATE_44K && m.rate != CODEC_RATE_48K) {
-        ESP_LOGE(TAG, "audio rate %" PRIu32 " Hz not supported", m.rate);
+    bts.pref = cfg->codec_pref > BT_SOURCE_CODEC_PREF_AAC ? BT_SOURCE_CODEC_PREF_AUTO : cfg->codec_pref;
+    bts.rate = cfg->pipe != NULL ? audio_pipe_rate(cfg->pipe) : CODEC_RATE_44K;
+    bts.pipe_bits = cfg->pipe != NULL ? audio_pipe_bits(cfg->pipe) : 16;
+    if (cfg->base_rate_hz != 0) {
+        bts.rate = cfg->base_rate_hz;
+    }
+    if (bts.rate != CODEC_RATE_44K && bts.rate != CODEC_RATE_48K) {
+        ESP_LOGE(TAG, "audio rate %" PRIu32 " Hz not supported", bts.rate);
         return ESP_ERR_INVALID_ARG;
     }
+#if CODEC_LDAC_ENABLED
+    /* Before the endpoints are registered: no link exists yet. */
+    bts.ldac_sf = cfg->ldac_rates;
+    bts.ldac_want_hz = cfg->ldac_start_rate_hz;
+    codec_ldac_set_local_rates(bts.ldac_sf, bts.ldac_want_hz);
+#endif
+#if CODEC_AAC_ENABLED
+    /* AAC takes its work block at open and gives it back at close (codec_area.h). */
+    ESP_LOGI(TAG, "AAC work block: %u B internal, while AAC is open", (unsigned)codec_area_bytes());
+    /* AAC's library calls run on a helper task beside the stream task. */
+    codec_aac_set_task(cfg->stream_core, cfg->stream_priority);
+#endif
     bt_stream_set_pipe(cfg->pipe);
-    m.pipe_done = xSemaphoreCreateBinary();
-    if (m.pipe_done == NULL) {
+    bts.pipe_done = xSemaphoreCreateBinary();
+    if (bts.pipe_done == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    m.seps_dirty = true;
-    m.backoff_ms = BACKOFF_MIN_MS;
-    m.reported = BT_SOURCE_STATE_IDLE;
-    m.mem_valid = bt_nvs_load_peer(m.mem_addr, m.mem_name, sizeof(m.mem_name));
-    if (m.mem_valid) {
-        ESP_LOGI(TAG, "remembered speaker " BDA_FMT " \"%s\"", BDA_ARG(m.mem_addr), m.mem_name);
+    bts.seps_dirty = true;
+    bts.backoff_ms = BACKOFF_MIN_MS;
+    bts.reported = BT_SOURCE_STATE_IDLE;
+    bts.mem_valid = bt_nvs_load_peer(bts.mem_addr, bts.mem_name, sizeof(bts.mem_name));
+    if (bts.mem_valid) {
+        ESP_LOGI(TAG, "remembered speaker " BDA_FMT " \"%s\"", BDA_ARG(bts.mem_addr), bts.mem_name);
     }
+    bts.ldac_ceil = 0xff;
+    bts.rec_valid = bt_nvs_load_caps(&bts.rec);
+    if (bts.rec_valid) {
+        ESP_LOGI(TAG, "codec record of " BDA_FMT " at %" PRIu32 " Hz: probed 0x%02x, present 0x%02x%s",
+                 BDA_ARG(bts.rec.addr), bts.rec.rate_hz, bts.rec.caps.probed, bts.rec.caps.has,
+                 bts.rec.build_mask != codec_build_mask() ? " (written by a build with other codecs: not used)" : "");
+    }
+    bt_logtap_keep_tag_levels();
+#if CONFIG_BT_SOURCE_LINK_POLICY
+    bcp_role_init(&bts_lp.role, true);
+    bcp_page_init(&bts_lp.page, bts_now_ms());
+    bcp_short_reset(&bts_lp.shrt);
+    bts_lp.radio.role = 0xff;
+    {
+        uint8_t blob[BCP_RECORD_LEN];
+        size_t n = bt_nvs_load_radio(blob, sizeof(blob));
+        bts_lp.rec_valid = n > 0 && bcp_record_unpack(blob, n, &bts_lp.rec);
+        if (bts_lp.rec_valid) {
+            ESP_LOGI(TAG,
+                     "link record of " BDA_FMT ": capacity %u.%u%s, level %u, mode %u/%u, role outcome %u, "
+                     "top level failed in %u streams",
+                     BDA_ARG(bts_lp.rec.addr), bts_lp.rec.cap_c10 / 10, bts_lp.rec.cap_c10 % 10,
+                     bts_lp.rec.cap_exact ? "" : " (lower bound)", bts_lp.rec.level, bts_lp.rec.mode, bts_lp.rec.period,
+                     bts_lp.rec.role_outcome, bts_lp.rec.top_fails);
+        }
+    }
+#endif
+#if CODEC_LDAC_ENABLED
+    if (!bt_source_log_signals()) {
+        ESP_LOGW(TAG, "LDAC rate control: queue-full signal only (the stack's log lines are not in this build)");
+    }
+#endif
 
     bt_link_reset_info();
-    m.q = xQueueCreate(QUEUE_LEN, sizeof(msg_t));
-    if (m.q == NULL) {
+    /* The task queue is a buffer of events from the stack's tasks (never
+     * from an interrupt): in PSRAM when there is one, so the internal heap
+     * keeps its room for working memory. */
+    bts.q = xQueueCreateWithCaps(QUEUE_LEN, sizeof(msg_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (bts.q == NULL) {
+        bts.q = xQueueCreate(QUEUE_LEN, sizeof(msg_t));
+    }
+    if (bts.q == NULL) {
         return ESP_ERR_NO_MEM;
+    }
+    if (bts_disc_mx == NULL) {
+        bts_disc_mx = xSemaphoreCreateMutexStatic(&bts_disc_mx_buf);
     }
     RETURN_ON_ERR(bt_stream_init(cfg->stream_core, cfg->stream_priority));
 
@@ -1882,7 +1329,7 @@ esp_err_t bt_source_init(const bt_source_config_t *cfg)
     RETURN_ON_ERR(esp_bluedroid_init_with_cfg(&bd_cfg));
     RETURN_ON_ERR(esp_bluedroid_enable());
 
-    RETURN_ON_ERR(esp_bt_gap_set_device_name(m.device_name));
+    RETURN_ON_ERR(esp_bt_gap_set_device_name(bts.device_name));
     RETURN_ON_ERR(esp_bt_gap_register_callback(gap_cb));
     bt_link_apply_afh();
 
@@ -1901,9 +1348,9 @@ esp_err_t bt_source_init(const bt_source_config_t *cfg)
     RETURN_ON_ERR(esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_FIXED, 4, pin));
 
     /* AVRCP: controller for absolute volume, target for the speaker's buttons. */
-    RETURN_ON_ERR(esp_avrc_ct_register_callback(avrc_ct_cb));
+    RETURN_ON_ERR(esp_avrc_ct_register_callback(bts_avrc_ct_cb));
     RETURN_ON_ERR(esp_avrc_ct_init());
-    RETURN_ON_ERR(esp_avrc_tg_register_callback(avrc_tg_cb));
+    RETURN_ON_ERR(esp_avrc_tg_register_callback(bts_avrc_tg_cb));
     esp_avrc_tg_cfg_t tg_cfg = ESP_AVRC_TG_CFG_DEFAULT();
     RETURN_ON_ERR(esp_avrc_tg_init_with_cfg(&tg_cfg));
     esp_avrc_psth_bit_mask_t psth = { 0 };
@@ -1919,216 +1366,12 @@ esp_err_t bt_source_init(const bt_source_config_t *cfg)
 
     const uint8_t *own = esp_bt_dev_get_address();
     if (own != NULL) {
-        ESP_LOGI(TAG, "own address " BDA_FMT ", name \"%s\"", BDA_ARG(own), m.device_name);
+        ESP_LOGI(TAG, "own address " BDA_FMT ", name \"%s\"", BDA_ARG(own), bts.device_name);
     }
 
-    if (xTaskCreatePinnedToCore(bt_source_task, "bt_source", TASK_STACK, NULL, TASK_PRIO, &m.task, TASK_CORE) !=
+    if (xTaskCreatePinnedToCore(bt_source_task, "bt_source", TASK_STACK, NULL, TASK_PRIO, &bts.task, TASK_CORE) !=
         pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
-}
-
-esp_err_t bt_source_set_target(const uint8_t *addr, const char *name)
-{
-    if (m.q == NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    msg_t msg = { .type = MSG_SET_TARGET };
-    if (addr != NULL) {
-        memcpy(msg.target.addr, addr, 6);
-        msg.target.has_addr = true;
-    }
-    strlcpy(msg.target.name, name ? name : "", sizeof(msg.target.name));
-    post(&msg);
-    return ESP_OK;
-}
-
-static esp_err_t post_simple(msg_type_t t, uint32_t u, bool b)
-{
-    if (m.q == NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    msg_t msg = { .type = t };
-    if (t == MSG_STREAM) {
-        msg.b = b;
-    } else {
-        msg.u32 = u;
-    }
-    post(&msg);
-    return ESP_OK;
-}
-
-esp_err_t bt_source_scan(void)
-{
-    return post_simple(MSG_SCAN, 0, false);
-}
-
-esp_err_t bt_source_pairing_window(uint32_t seconds)
-{
-    return post_simple(MSG_PAIRING, seconds, false);
-}
-
-esp_err_t bt_source_disconnect(void)
-{
-    return post_simple(MSG_DISCONNECT, 0, false);
-}
-
-esp_err_t bt_source_set_pipe(audio_pipe_t *pipe)
-{
-    if (pipe != NULL && audio_pipe_rate(pipe) != CODEC_RATE_44K && audio_pipe_rate(pipe) != CODEC_RATE_48K) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (m.q == NULL) {
-        bt_stream_set_pipe(pipe);
-        return ESP_OK;
-    }
-    xSemaphoreTake(m.pipe_done, 0);
-    msg_t msg = { .type = MSG_PIPE, .pipe = pipe };
-    post(&msg);
-    if (xSemaphoreTake(m.pipe_done, pdMS_TO_TICKS(5000)) != pdTRUE) {
-        ESP_LOGE(TAG, "the bt_source task did not take the new pipe");
-        return ESP_ERR_TIMEOUT;
-    }
-    return ESP_OK;
-}
-
-esp_err_t bt_source_stream_start(void)
-{
-    return post_simple(MSG_STREAM, 0, true);
-}
-
-esp_err_t bt_source_stream_stop(void)
-{
-    return post_simple(MSG_STREAM, 0, false);
-}
-
-esp_err_t bt_source_set_link_cfg(const bt_source_link_cfg_t *cfg)
-{
-    if (cfg == NULL || cfg->tx_power_min > ESP_PWR_LVL_P9 || cfg->tx_power_max > ESP_PWR_LVL_P9 ||
-        (cfg->tx_power_min >= 0) != (cfg->tx_power_max >= 0) ||
-        (cfg->tx_power_min >= 0 && cfg->tx_power_min > cfg->tx_power_max)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    bt_link_set_cfg(cfg);
-    /* Before bt_source_init() the settings are applied by it. */
-    return m.q == NULL ? ESP_OK : post_simple(MSG_LINK_CFG, 0, false);
-}
-
-void bt_source_get_link_cfg(bt_source_link_cfg_t *cfg)
-{
-    bt_link_get_cfg(cfg);
-}
-
-void bt_source_get_link_info(bt_source_link_info_t *info)
-{
-    bt_link_get_info(info);
-}
-
-esp_err_t bt_source_log_link(void)
-{
-    return post_simple(MSG_LINK_INFO, 0, false);
-}
-
-esp_err_t bt_source_set_codec_pref(bt_source_codec_pref_t pref)
-{
-    if ((unsigned)pref > BT_SOURCE_CODEC_PREF_APTX_HD) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    return post_simple(MSG_CODEC_PREF, (uint32_t)pref, false);
-}
-
-esp_err_t bt_source_set_volume(uint8_t volume)
-{
-    if (volume > 100) {
-        volume = 100;
-    }
-    portENTER_CRITICAL(&m.lock);
-    esp_avrc_conn_hdl_t h = m.avrc_hdl;
-    bool abs = m.abs_vol;
-    portEXIT_CRITICAL(&m.lock);
-    if (h == ESP_AVRC_INVALID_CONN_HDL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (!abs) {
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-    return esp_avrc_ct_send_set_absolute_volume_cmd_by_handle(h, TL_SET_VOLUME,
-                                                              (uint8_t)(((unsigned)volume * 127u + 50u) / 100u));
-}
-
-void bt_source_set_progress_cb(bt_source_progress_cb_t cb, void *ctx)
-{
-    bt_stream_set_progress_cb(cb, ctx);
-}
-
-void bt_source_get_progress(bt_source_progress_t *p)
-{
-    bt_stream_get_progress(p);
-}
-
-void bt_source_get_stats(bt_source_stats_t *st, bool reset_window)
-{
-    memset(st, 0, sizeof(*st));
-    bt_stream_get_stats(st, reset_window);
-    bt_logtap_get(st, reset_window);
-    portENTER_CRITICAL(&m.lock);
-    st->state = m.reported;
-    st->codec = codec_of_ops(m.ops);
-    st->codec_pref = m.pref;
-    memcpy(st->peer_addr, m.peer, 6);
-    st->peer_valid = m.peer_valid;
-    st->audio_mtu = m.mtu;
-    st->payload_max = m.payload_max;
-    st->frames_per_packet = m.ops ? m.plan.pattern[0] : 0;
-    st->packet_us = m.ops ? (uint32_t)(((uint64_t)m.plan.pattern[0] * 1000000u) / m.plan.rate_hz) : 0;
-    st->sbc_bitpool = m.sbc_bitpool;
-    st->rate_hz = m.rate;
-    st->pipe_bits = (uint8_t)m.pipe_bits;
-    st->enc_bits = m.ops ? (uint8_t)bt_stream_enc_bits(m.ops, m.pipe_bits) : 0;
-    st->cfg_valid = m.cfg_valid;
-    if (m.cfg_valid) {
-        st->cfg_mcc = m.cfg_mcc;
-    }
-    st->abs_volume = m.abs_vol;
-    st->rssi_delta = m.rssi;
-    st->rssi_valid = m.rssi_valid;
-    st->connects = m.connects;
-    st->disconnects = m.disconnects;
-    st->connect_attempts = m.connect_attempts;
-    portEXIT_CRITICAL(&m.lock);
-}
-
-const char *bt_source_state_name(bt_source_state_t s)
-{
-    switch (s) {
-    case BT_SOURCE_STATE_IDLE:       return "idle";
-    case BT_SOURCE_STATE_SCANNING:   return "scanning";
-    case BT_SOURCE_STATE_CONNECTING: return "connecting";
-    case BT_SOURCE_STATE_CONNECTED:  return "connected";
-    case BT_SOURCE_STATE_STREAMING:  return "streaming";
-    }
-    return "?";
-}
-
-const char *bt_source_codec_name(bt_source_codec_t c)
-{
-    switch (c) {
-    case BT_SOURCE_CODEC_NONE: return "none";
-    case BT_SOURCE_CODEC_SBC:  return "SBC";
-    case BT_SOURCE_CODEC_APTX: return "aptX";
-    case BT_SOURCE_CODEC_APTX_HD: return "aptX-HD";
-    }
-    return "?";
-}
-
-const char *bt_source_codec_pref_name(bt_source_codec_pref_t p)
-{
-    switch (p) {
-    case BT_SOURCE_CODEC_PREF_AUTO: return "auto";
-    case BT_SOURCE_CODEC_PREF_APTX: return "aptx";
-    case BT_SOURCE_CODEC_PREF_SBC:  return "sbc";
-    case BT_SOURCE_CODEC_PREF_APTX_HD: return "aptxhd";
-    }
-    return "?";
 }

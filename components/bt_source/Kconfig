@@ -1,0 +1,18 @@
+menu "Bluetooth A2DP source (bt_source)"
+
+    config BT_SOURCE_RATE_WITHOUT_LOG_SIGNALS
+        bool "LDAC rate control without the stack's log lines"
+        depends on CODEC_LDAC
+        default n
+        help
+            The LDAC rate control reads congestion, transmit queue overflow
+            and dropped packets from Bluetooth stack log lines (see
+            bt_logtap.c). A configuration that removes those lines (L2CAP
+            trace level below error, APPL or AVDT below warning, log format
+            other than version 1, or no stack log at all) stops the build
+            with a message naming the option, unless this option says the
+            loss is intended. The rate control then reacts only when the
+            stack's queue is already full, and an LDAC stream starts one
+            level lower to make up for the later signal.
+
+endmenu

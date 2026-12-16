@@ -1,13 +1,26 @@
-# Bluetooth A2DP source (aptX / SBC), AVRCP and connection manager; see
-# include/bt_source.h.
+# Bluetooth A2DP source (every codec of the build), AVRCP and connection manager; see
+# include/bt_source.h. The bt_source task is bt_source.c and the bt_src_*.c
+# files beside it (their shared state in bt_source_int.h; the list of files
+# is in bt_source.c's head comment).
+
+set(bt_source_srcs
+    "bt_source.c"
+    "bt_src_api.c"
+    "bt_src_avrc.c"
+    "bt_src_codec.c"
+    "bt_src_disc.c"
+    "bt_src_enc.c"
+    "bt_stream.c"
+    "bt_source_nvs.c"
+    "bt_logtap.c"
+    "bt_link.c"
+    "bt_console.c")
+# bt_console.c, the Bluetooth part of the console's "bt" command, answers
+# through the console of components/config and stores the speaker address
+# and the link settings there.
 
 idf_component_register(
-    SRCS
-        "bt_source.c"
-        "bt_stream.c"
-        "bt_source_nvs.c"
-        "bt_logtap.c"
-        "bt_link.c"
+    SRCS ${bt_source_srcs}
     INCLUDE_DIRS
         "include"
     REQUIRES
@@ -16,6 +29,7 @@ idf_component_register(
     PRIV_REQUIRES
         esp_coex
         codec
+        config
         nvs_flash
         esp_timer
         freertos
@@ -36,3 +50,8 @@ idf_component_register(
 # few times when the link still stays slave.
 idf_component_get_property(bt_lib bt COMPONENT_LIB)
 target_compile_definitions(${bt_lib} PRIVATE BTA_AV_ROLE=BTA_MASTER_ROLE_ONLY)
+
+# bt_stream.c: the stack's data path taking a packet from its audio queue
+# (called from another object of the stack) wakes a sender task that holds
+# a refused packet.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=btc_a2dp_source_audio_readbuf")

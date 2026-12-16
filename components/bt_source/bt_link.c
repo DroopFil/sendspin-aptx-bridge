@@ -43,6 +43,10 @@ extern uint8_t BTM_GetRole(uint8_t *remote_bd_addr, uint8_t *p_role);
 extern uint8_t *BTM_ReadRemoteFeatures(uint8_t *addr);
 extern uint8_t *BTM_ReadLocalFeatures(void);
 extern uint8_t BTM_SwitchRole(uint8_t *remote_bd_addr, uint8_t new_role, void (*cb)(void *p1));
+/* stack/l2cap/l2c_api.c: Allow_Role_Switch of the stack's own pages */
+extern uint8_t L2CA_SetDesireRole(uint8_t new_role);
+#define L2CAP_ROLE_DISALLOW_SWITCH 0x40u
+#define L2CAP_ROLE_ALLOW_SWITCH    0x80u
 /* largest baseband payload the link's packet types allow */
 extern uint16_t btm_get_max_packet_size(uint8_t *addr);
 
@@ -129,6 +133,28 @@ void bt_link_apply_pkt_types(const uint8_t peer[6])
     memcpy(a, peer, 6);
     esp_err_t err = esp_bt_gap_set_acl_pkt_types(a, t);
     ESP_LOGI(TAG, "ACL packet types 0x%04x requested: %s", t, esp_err_to_name(err));
+}
+
+/*
+ * The stack's own pages let the paged device take the master role at the
+ * connection by default. The setting is two bytes of the L2CAP control
+ * block read when the page is sent, after this call has returned.
+ *
+ * Written before every page: the stack sets it back to "allow" by itself
+ * whenever an audio stream closes, so a copy of the value written last
+ * says nothing about the one in force, and a page skipped on such a copy
+ * would let the speaker take the master role. The line is logged for
+ * every page that does not allow the switch and whenever the value
+ * differs from the last page's.
+ */
+void bt_link_page_allow_switch(bool allow)
+{
+    static int s_last = -1;
+    L2CA_SetDesireRole(allow ? L2CAP_ROLE_ALLOW_SWITCH : L2CAP_ROLE_DISALLOW_SWITCH);
+    if (!allow || s_last != (int)allow) {
+        ESP_LOGI(TAG, "pages %s the speaker a role switch at the connection", allow ? "allow" : "do not allow");
+    }
+    s_last = allow;
 }
 
 void bt_link_apply_role(const uint8_t peer[6])
@@ -225,6 +251,19 @@ void bt_link_log_info(const uint8_t peer[6])
     ESP_LOGI(TAG, "link: speaker features: %s; own: %s", rf, lf);
 }
 
+bool bt_link_peer_edr(const uint8_t peer[6], bool *edr3, bool *edr_5slot, uint16_t *max_bb)
+{
+    uint8_t a[6];
+    memcpy(a, peer, 6);
+    const uint8_t *f = BTM_ReadRemoteFeatures(a);
+    *max_bb = btm_get_max_packet_size(a);
+    /* The stack keeps zeros until the remote features have been read. */
+    bool known = f != NULL && (f[0] | f[1] | f[2] | f[3] | f[4] | f[5] | f[6] | f[7]) != 0;
+    *edr3 = known && (f[3] & 0x04) != 0;
+    *edr_5slot = known && (f[5] & 0x01) != 0;
+    return known;
+}
+
 void bt_link_get_info(bt_source_link_info_t *out)
 {
     portENTER_CRITICAL(&s_lock);
@@ -236,6 +275,26 @@ void bt_link_get_info(bt_source_link_info_t *out)
         out->tx_power_max = (int8_t)mx;
     }
 }
+
+#if CONFIG_BT_SOURCE_LINK_POLICY
+uint8_t bt_link_role(const uint8_t peer[6])
+{
+    uint8_t a[6];
+    memcpy(a, peer, 6);
+    uint8_t role = 0xff;
+    if (BTM_GetRole(a, &role) != 0) {
+        return 0xff;
+    }
+    return role <= 1 ? role : 0xff;
+}
+
+uint16_t bt_link_max_bb(const uint8_t peer[6])
+{
+    uint8_t a[6];
+    memcpy(a, peer, 6);
+    return btm_get_max_packet_size(a);
+}
+#endif
 
 void bt_link_reset_info(void)
 {
