@@ -127,6 +127,94 @@ pairing and the speaker's codecs, and offers a Bluetooth search:
   curl -u :<key> http://<device>:8928/api/search
   ```
 
+The **Speaker** part shows the speaker's own settings, read over its
+control channel (`components/speaker_ctl`), with
+`CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL`. That option follows the speaker
+control channel (`CONFIG_SPEAKER_CTL`, on in the product configuration);
+without it both endpoints exist and answer at once that the image
+has no speaker control, and the page hides the part.
+
+- `GET /api/speaker/ctl` answers `{"compiled":false}` in an image without
+  speaker control. Otherwise:
+
+  ```json
+  {"compiled":true,"writes":true,"link":true,"driver":"name",
+   "query":{"result":"ok","running":false,"age":42},"refresh_s":600,
+   "caps":{"model":{"v":"..","age":42},"firmware":{"v":"..","age":42},
+           "battery":{"v":[{"cell":"battery","pct":80}],"age":42},"volume":{"v":9,"min":0,"max":16,"age":42},
+           "eq_preset":{"v":255,"name":"custom","age":3},
+           "eq_curve":{"v":[-40,-30,0,0,0,0,0,10,20],"age":42},
+           "hq_codec":{"v":1,"name":"..","age":42}},
+   "set":{"volume":{"kind":"int","min":0,"max":16,"step":1,"unit":"step"},
+          "eq_preset":{"kind":"choice","choices":[{"id":0,"name":".."},{"id":255,"name":"custom"}]},
+          "eq_curve":{"kind":"bands","hz":[80,150,300],"min":-60,"max":60,"step":10,"unit":"dB/10"},
+          "hq_codec":{"kind":"choice","choices":[{"id":0,"name":".."},{"id":1,"name":".."}],"restarts":true}},
+   "last":{"cap":"eq_preset","result":"confirmed","age":3}}
+  ```
+
+  `caps` holds what the speaker returned (only the capabilities with a
+  value), each with the seconds since the read that returned it (`null`
+  unknown); `set` holds the driver's description of each setting, which
+  the page renders without knowing the model: an integer range, named
+  choices, or bands with their centre frequencies, gains in tenths of a dB.
+  `battery` is a list of cells: `battery` for a device with one, or
+  `left`, `right` and `case` for earbuds, each with its percentage and
+  `charging` (true or false) when the device reports it. `firmware2`, when
+  present, is a second firmware version (earbuds that report one per
+  earbud). `noise_mode` is noise control, a choice whose names come from the driver.
+  `hq_codec` is the speaker's own codec mode (which codecs it offers on its
+  audio link), a choice whose names come from the driver. `"restarts":true`
+  marks a setting whose write restarts the speaker or drops its links; the
+  page shows a warning next to its Apply button. The value of a choice
+  carries the choice's name. `query.result` is the last query's outcome on this link: `none` (not yet),
+  `ok`, `no-driver` (no driver matched the speaker: no control),
+  `identifying` (the speaker is not identified yet: its control channel
+  did not open or did not answer in time; asked again soon),
+  `no-service`, `timeout`, `no-link` or `failed`. `last` is the page's last
+  write on this link: `pending` until the worker has run it, then the
+  speaker component's result (`confirmed`, `unconfirmed`, `refused`,
+  `timeout`, `no-link`, `no-state`, `not-supported`, `out-of-range`,
+  `failed`, `restarting`, `blocked`; see `docs/SPEAKER_PROTOCOL.md`); a
+  `blocked` write carries the driver's `reason` (the speaker's state
+  forbids the value, nothing was sent). `restarting`
+  (sent; the speaker restarts or drops the link before the read-back) is
+  kept across the link going down and up again until the next write; the
+  first query of the new link reads the value, so a capability whose `age`
+  is below that of `last` was read after the restart. No identifier beyond the model
+  and the firmware version is shown.
+- `POST /api/speaker/ctl` with `{"cap":"eq_preset","value":255}`,
+  `{"cap":"volume","value":9}`, `{"cap":"hq_codec","value":1}` or `{"cap":"eq_curve","value":[..]}` (one
+  gain per band, tenths of a dB): checked against the driver's current
+  description, then queued for the worker; answered at once with 202
+  (accepted), 409 (an earlier write is still queued or running), 400 (the
+  value does not fit the description) or 404 (no such setting, no speaker
+  identified, or no speaker control in this image). The result is read by
+  the next GET.
+
+  ```sh
+  curl -u :<key> http://<device>:8928/api/speaker/ctl
+  curl -u :<key> -X POST -H 'Content-Type: application/json' -d '{"cap":"eq_preset","value":1}' http://<device>:8928/api/speaker/ctl
+  ```
+
+Neither handler waits for the radio. A short-lived worker task of the
+application (`main/app/app_spk.c`, stack in external RAM) runs the queries
+and the writes: one query about 20 s after the speaker link comes up (it
+also identifies the speaker), then one every 10 minutes, none while no
+speaker is connected or when no driver matched; a write reads the state
+back itself, which is the refresh after it. After a query that left the
+speaker not identified yet, or that got no reply before any value was read
+on the link, the next one follows after 3, 6, 12 and 24 s, four times per
+link at most (`spk_next_query_s()` in the speaker component), then the
+normal interval; the speaker component ends an identification that keeps
+failing as "no control". The control channel's own idle close is
+unchanged. The page fetches this endpoint on load, when the speaker's
+connection changes, every 2 s while a write of its own is pending, every
+3 s while the speaker is being identified, every 5 s after a failed read
+while no value is known, every 10 s until the first query has run, and
+otherwise at the refresh interval; the 2-second state reply carries none
+of it. The curve is
+sent only with its Apply button, not per slider movement.
+
 Each answer closes its connection, so the page holds none of the server's
 few session slots between polls.
 

@@ -17,7 +17,8 @@ label{display:block;margin:6px 0 2px;color:#555}
 select,input,button{font:inherit;padding:5px 8px;border-radius:6px;border:1px solid #bbb}
 button{background:#2d6cdf;color:#fff;border:0;margin-left:4px}
 button:disabled{background:#999}
-#msg,#smsg,#cmsg{margin-top:8px;font-size:13px;min-height:1em}
+#msg,#smsg,#cmsg,#kmsg{margin-top:8px;font-size:13px;min-height:1em}
+input[type=range]{padding:0;border:0;vertical-align:middle;width:60%}
 h3{font-size:13px;margin:12px 0 4px;color:#555}
 details{margin:6px 0}summary{cursor:pointer;color:#2d6cdf}
 .warn{background:#fff3cd;color:#664d03;padding:6px 8px;border-radius:6px}
@@ -35,6 +36,7 @@ details{margin:6px 0}summary{cursor:pointer;color:#2d6cdf}
 <div id="msg"></div></div>
 <div class="card" id="pcard" hidden><h2>Pairing</h2><table id="pair"></table></div>
 <div class="card" id="ccard" hidden><h2>Speaker codecs</h2><table id="caps"></table><div class="dim" id="capsnote"></div></div>
+<div class="card" id="kcard" hidden><h2>Speaker</h2><table id="ktab"></table><div id="kset"></div><div id="kmsg"></div></div>
 <div class="card" id="scard" hidden><h2>Bluetooth search</h2>
 <button id="sbtn" style="margin:0">Search</button> <span class="dim" id="sstate"></span>
 <table id="found"></table><div id="smsg"></div></div>
@@ -101,8 +103,8 @@ function show(st){
   ["Resyncs",k.resyncs],
   ["Free CPU core 0 / 1",i?i[0]+" % / "+i[1]+" %":"-"],
   ["Internal RAM free / lowest",kb(st.heap.free)+" / "+kb(st.heap.min)]]);
- if(!built){build(st);speaker();searchState();config()}
- else if(lastSt!==null&&lastSt!=st.speaker.state)speaker();
+ if(!built){build(st);speaker();spkCtl();searchState();config()}
+ else if(lastSt!==null&&lastSt!=st.speaker.state){speaker();spkCtl()}
  lastSt=st.speaker.state;
 }
 var spk=null,lastSt=null,spolling=false;
@@ -146,6 +148,75 @@ function showSpk(j){
  $("capsnote").textContent=!c.known?"Nothing learned yet: the record is written on the first link.":
   (c.stale?"The stored record was written by an image with other codecs and is not used. ":"")+
   "Learned from "+c.addr+(t.addr&&c.addr!=t.addr?" (not the target)":"")+" at "+hz(c.learned_at_hz)+".";
+}
+var kj=null,kshape="",kt=null,kdirty={},ksent=null;
+var KCAP={volume:"Volume",eq_preset:"EQ preset",eq_curve:"EQ curve",hq_codec:"Speaker's codec mode",noise_mode:"Noise control"};
+var KRES={pending:"in progress...",confirmed:"done, the speaker shows the new value",unconfirmed:"sent, but the speaker's answer does not show the value",
+ "not-supported":"not supported by this speaker","out-of-range":"refused: outside the speaker's range","no-link":"not sent: no connection to the speaker",
+ "no-state":"not sent: the speaker's current setting could not be read",timeout:"the speaker did not answer",refused:"sent, but the speaker kept another value",failed:"could not be sent",
+ restarting:"sent; the speaker restarts. The new value is read once the speaker has reconnected",blocked:"not sent"};
+function ago(s){return s<90?s+" s":s<5400?Math.round(s/60)+" min":Math.round(s/3600)+" h"}
+function db(t){return(t>0?"+":"")+t/10+" dB"}
+function kmsg(t,bad){$("kmsg").textContent=t;$("kmsg").className=bad?"bad":""}
+function spkCtl(){clearTimeout(kt);fetch("/api/speaker/ctl",{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(showCtl).catch(function(){clearTimeout(kt);kt=setTimeout(spkCtl,60000)})}
+function kslider(id,s,v,f){return'<input type="range" id="'+id+'" min="'+s.min/f+'" max="'+s.max/f+'" step="'+s.step/f+'" value="'+v/f+'"> <span id="'+id+'v"></span>'}
+function kchoices(s){return Object.keys(s).filter(function(k){return s[k].kind=="choice"})}
+function kwarn(x){return x.restarts?'<div class="warn">Applying this restarts the speaker; playback pauses for a moment.</div>':""}
+function kbuild(j){
+ var s=j.set,h="";
+ kchoices(s).forEach(function(k){h+='<label for="k_c_'+k+'">'+esc(KCAP[k]||k)+'</label><select id="k_c_'+k+'">'+s[k].choices.map(function(c){return'<option value="'+c.id+'">'+esc(c.name)+"</option>"}).join("")+'</select><button id="k_cg_'+k+'" class="kgo">Apply</button>'+kwarn(s[k])});
+ if(s.eq_curve){
+  h+="<h3>Custom EQ curve</h3><table>"+s.eq_curve.hz.map(function(f,i){return"<tr><td>"+hz(f)+"</td><td>"+kslider("k_b"+i,s.eq_curve,0,10)+"</td></tr>"}).join("")+
+   '</table><div class="dim">'+db(s.eq_curve.min)+" to "+db(s.eq_curve.max)+" in steps of "+s.eq_curve.step/10+' dB; sent only with Apply.</div><button id="k_cgo" class="kgo" style="margin:4px 0 0">Apply curve</button>'+kwarn(s.eq_curve);
+ }
+ if(s.volume)h+='<label for="k_v">Volume ('+esc(s.volume.min+".."+s.volume.max+(s.volume.unit?" "+s.volume.unit:""))+')</label>'+kslider("k_v",s.volume,s.volume.min,1)+'<button id="k_vgo" class="kgo">Apply</button>'+kwarn(s.volume);
+ if(h&&!j.writes)h+='<div class="dim">This image only reads the speaker; changes are refused.</div>';
+ $("kset").innerHTML=h;kdirty={};
+ $("kset").oninput=function(e){var id=e.target.id;kdirty[id.indexOf("k_c_")==0?id.slice(4):id=="k_v"?"volume":"eq_curve"]=true;klabels()};
+ kchoices(s).forEach(function(k){$("k_cg_"+k).onclick=function(){kpost(k,+$("k_c_"+k).value)}});
+ if(s.eq_curve)$("k_cgo").onclick=function(){kpost("eq_curve",s.eq_curve.hz.map(function(f,i){return Math.round($("k_b"+i).value*10)}))};
+ if(s.volume)$("k_vgo").onclick=function(){kpost("volume",+$("k_v").value)};
+}
+function klabels(){
+ var s=kj&&kj.set;if(!s)return;
+ if(s.eq_curve)s.eq_curve.hz.forEach(function(f,i){$("k_b"+i+"v").textContent=db(Math.round($("k_b"+i).value*10))});
+ if(s.volume)$("k_vv").textContent=$("k_v").value;
+}
+function showCtl(j){
+ if(!j.compiled){$("kcard").hidden=true;return}
+ kj=j;$("kcard").hidden=false;
+ var c=j.caps,q=j.query,l=j.last,r=[],wait=j.refresh_s*1000;
+ if(!j.link)r.push(["Speaker","not connected"]);
+ else if(q.result=="no-driver")r.push(["Control","this speaker has no control driver"]);
+ else if(q.result=="identifying"){r.push(["Control","identifying the speaker..."]);wait=3000}
+ else if(q.result=="none"||q.running){r.push(["Control",q.running?"reading the speaker...":"read shortly after the speaker connects"]);wait=10000}
+ else if(q.result!="ok"){r.push(["Last read",(q.result=="timeout"?"the speaker did not answer":q.result=="no-service"?"the speaker's control service was not found":"failed ("+q.result+")")+(q.age!=null?", "+ago(q.age)+" ago":""),true]);
+  if(!Object.keys(c).some(function(k){return k!="model"}))wait=5000}
+ if(c.model)r.push(["Model",c.model.v]);
+ if(c.firmware)r.push(["Firmware",c.firmware.v+(c.firmware2?" / "+c.firmware2.v:"")]);
+ if(c.battery){var bl=c.battery.v.map(function(e){return(e.cell=="battery"?"":e.cell+" ")+e.pct+" %"+(e.charging?" charging":"")}).join(", ");
+  r.push(["Battery",bl+(c.battery.age!=null&&c.battery.age>j.refresh_s?" (read "+ago(c.battery.age)+" ago)":""),c.battery.v.some(function(e){return e.pct<=20&&e.cell!="case"})])}
+ if(c.eq_preset)r.push(["EQ preset",c.eq_preset.name||c.eq_preset.v]);
+ if(c.hq_codec)r.push([KCAP.hq_codec,(c.hq_codec.name||c.hq_codec.v)+(l&&l.cap=="hq_codec"&&l.result=="restarting"&&c.hq_codec.age!=null&&l.age!=null&&c.hq_codec.age<l.age?" (read after the restart)":"")]);
+ if(c.noise_mode)r.push([KCAP.noise_mode,c.noise_mode.name||c.noise_mode.v]);
+ if(c.volume)r.push(["Volume",c.volume.v+(c.volume.max?" of "+c.volume.max:"")]);
+ if(l)r.push(["Last change",(KCAP[l.cap]||l.cap)+": "+(KRES[l.result]||l.result)+(l.reason?": "+l.reason:"")+(l.result!="pending"&&l.age!=null?", "+ago(l.age)+" ago":""),l.result!="pending"&&l.result!="confirmed"&&l.result!="restarting"]);
+ rows("ktab",r);
+ var shape=JSON.stringify(j.set);
+ if(shape!=kshape){kshape=shape;kbuild(j)}
+ var busy=l&&l.result=="pending";
+ if(busy)wait=2000;
+ else if(l&&l.cap==ksent){delete kdirty[ksent];ksent=null}
+ kchoices(j.set).forEach(function(k){if(c[k]&&$("k_c_"+k)&&!kdirty[k])$("k_c_"+k).value=c[k].v});
+ if(c.eq_curve&&$("k_b0")&&!kdirty.eq_curve)c.eq_curve.v.forEach(function(v,i){if($("k_b"+i))$("k_b"+i).value=v/10});
+ if(c.volume&&$("k_v")&&!kdirty.volume)$("k_v").value=c.volume.v;
+ klabels();
+ Array.prototype.forEach.call(document.querySelectorAll("#kset .kgo"),function(b){b.disabled=busy||!j.writes||!j.link});
+ clearTimeout(kt);kt=setTimeout(spkCtl,wait);
+}
+function kpost(cap,v){
+ kmsg("sending...");
+ post("/api/speaker/ctl",{cap:cap,value:v}).then(function(a){if(a.ok)ksent=cap;kmsg(a.ok?"":"refused: "+a.msg,!a.ok);spkCtl()}).catch(function(){kmsg("no answer from the device",true)});
 }
 function sname(d){return d.name||"(no name)"}
 function showSearch(j){
