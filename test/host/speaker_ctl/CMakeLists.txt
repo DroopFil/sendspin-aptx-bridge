@@ -15,11 +15,16 @@
 #                           uniform_interface drives two differently shaped
 #                           equalisers through the same calls
 #   test_spk_link_ro        the same tests in a build without write rows
+#   test_spk_set            the sequence of one write with a fake channel:
+#                           nothing sent without the state before, and a
+#                           setting whose write restarts the speaker with
+#                           the channel closing or falling silent
+#   test_spk_set_ro         the same in a build without write rows
 #   test_spk_registry       driver choice from the speaker's identity
 #   test_source_rules.py    brand words only in drivers/, one sender, one
 #                           caller of the stack's write
 
-foreach(exe spk_util spk_frame_mcl spk_drv_soundcore spk_link spk_registry)
+foreach(exe spk_util spk_frame_mcl spk_drv_soundcore spk_link spk_set spk_registry)
     add_executable(test_${exe} test_${exe}.c)
     target_link_libraries(test_${exe} PRIVATE speaker_ctl_host)
     target_compile_options(test_${exe} PRIVATE -Wall -Wextra -Werror)
@@ -27,6 +32,9 @@ endforeach()
 add_executable(test_spk_link_ro test_spk_link.c)
 target_link_libraries(test_spk_link_ro PRIVATE speaker_ctl_host_ro)
 target_compile_options(test_spk_link_ro PRIVATE -Wall -Wextra -Werror)
+add_executable(test_spk_set_ro test_spk_set.c)
+target_link_libraries(test_spk_set_ro PRIVATE speaker_ctl_host_ro)
+target_compile_options(test_spk_set_ro PRIVATE -Wall -Wextra -Werror)
 
 foreach(t hex parse_uuid)
     add_test(NAME speaker_ctl.${t} COMMAND test_spk_util ${t})
@@ -47,6 +55,12 @@ foreach(t gate_table_rows gate_forged_rows gate_out_of_range driver_without_writ
           send_errors setting_check_and_compare uniform_interface)
     add_test(NAME speaker_ctl.${t} COMMAND test_spk_link ${t})
     add_test(NAME speaker_ctl.readonly.${t} COMMAND test_spk_link_ro ${t})
+endforeach()
+
+foreach(t plain bounds nothing_sent_without_state restart_at_write restart_at_readback refused
+          without_confirming_read names readonly)
+    add_test(NAME speaker_ctl.set_${t} COMMAND test_spk_set ${t})
+    add_test(NAME speaker_ctl.readonly.set_${t} COMMAND test_spk_set_ro ${t})
 endforeach()
 
 foreach(t match_uuid match_did match_name_prefix all_criteria_must_hold first_match_wins

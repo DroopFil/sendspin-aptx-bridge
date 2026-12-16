@@ -416,6 +416,12 @@ static void test_caps(void)
     CHECK(strcmp(spk_set_result_name(SPK_SET_CONFIRMED), "confirmed") == 0);
     CHECK(strcmp(spk_set_result_name(SPK_SET_FAILED), "failed") == 0);
     CHECK(strcmp(spk_set_result_name((spk_set_result_t)99), "?") == 0);
+
+    /* The first driver neither reads nor sets the codec mode: its codes for this model are not established. */
+    spk_link_caps(&spk_drv_soundcore, &sup, &set);
+    CHECK_EQ(sup & B(SPK_CAP_HQ_CODEC), 0);
+    CHECK_EQ(set & B(SPK_CAP_HQ_CODEC), 0);
+    CHECK(spk_link_write_row(&spk_drv_soundcore, SPK_CAP_HQ_CODEC) == NULL);
 }
 
 static void test_send_errors(void)

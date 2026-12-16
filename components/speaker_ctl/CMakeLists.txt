@@ -1,6 +1,6 @@
 # Speaker control channel (CONFIG_SPEAKER_CTL, on in the product); see
 # include/speaker_ctl.h and docs/SPEAKER_PROTOCOL.md. The pure files
-# (spk_util.c, spk_frame_mcl.c, spk_link.c, spk_registry.c, drivers/) are
+# (spk_util.c, spk_frame_mcl.c, spk_link.c, spk_set.c, spk_registry.c, drivers/) are
 # also built by the host tests (test/host/speaker_ctl).
 #
 # Sources are compiled only with CONFIG_SPEAKER_CTL. Requirements are listed
@@ -9,7 +9,7 @@
 
 set(srcs)
 if(CONFIG_SPEAKER_CTL)
-    list(APPEND srcs "spk_util.c" "spk_frame_mcl.c" "spk_link.c" "spk_registry.c"
+    list(APPEND srcs "spk_util.c" "spk_frame_mcl.c" "spk_link.c" "spk_set.c" "spk_registry.c"
                      "drivers/spk_drv_soundcore.c" "drivers/spk_driver_list.c"
                      "spk_tr_rfcomm.c" "speaker_ctl.c" "spk_console.c" "spk_sdp.c")
 endif()

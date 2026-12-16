@@ -241,6 +241,10 @@ static void print_state(const spk_driver_t *drv, const spk_state_t *st)
         int pos = snprintf(line, sizeof(line), "spk: %s=", spk_cap_name((spk_cap_t)c));
         if (v->kind == SPK_VAL_INT) {
             const char *nm = drv && drv->value_name ? drv->value_name((spk_cap_t)c, v->i.v) : NULL;
+            if (nm == NULL) {
+                const spk_request_t *row = spk_link_write_row(drv, (spk_cap_t)c);
+                nm = row ? spk_setting_choice_name(row->setting, v->i.v) : NULL;
+            }
             pos += snprintf(line + pos, sizeof(line) - pos, "%d (%d..%d)%s%s%s", v->i.v, v->i.min, v->i.max,
                             nm ? " \"" : "", nm ? nm : "", nm ? "\"" : "");
         } else if (v->kind == SPK_VAL_TEXT) {
@@ -475,7 +479,7 @@ static void print_setting(const spk_setting_t *s)
     char line[200], a[12], b[12], st[12], hzt[12];
     int pos = snprintf(line, sizeof(line), "spk: %s: ", spk_cap_name((spk_cap_t)s->cap));
     if (s->kind == SPK_SET_KIND_INT) {
-        snprintf(line + pos, sizeof(line) - pos, "integer %d..%d, step %d%s%s", s->min, s->max, s->step,
+        pos += snprintf(line + pos, sizeof(line) - pos, "integer %d..%d, step %d%s%s", s->min, s->max, s->step,
                  s->unit ? " " : "", s->unit ? s->unit : "");
     } else if (s->kind == SPK_SET_KIND_CHOICE) {
         pos += snprintf(line + pos, sizeof(line) - pos, "one of");
@@ -492,8 +496,14 @@ static void print_setting(const spk_setting_t *s)
             pos += snprintf(line + pos, sizeof(line) - pos, " %s", fmt_hz(s->band_hz[i], hzt, sizeof(hzt)));
         }
         if (pos < (int)sizeof(line) - 4) {
-            snprintf(line + pos, sizeof(line) - pos, " Hz");
+            pos += snprintf(line + pos, sizeof(line) - pos, " Hz");
         }
+    }
+    if ((s->flags & SPK_SET_F_RESTARTS) && pos >= 0 && pos < (int)sizeof(line)) {
+        pos += snprintf(line + pos, sizeof(line) - pos, "; applying it restarts the speaker or drops its links");
+    }
+    if ((s->flags & SPK_SET_F_CODECS) && pos >= 0 && pos < (int)sizeof(line)) {
+        snprintf(line + pos, sizeof(line) - pos, "; changes the codecs it offers");
     }
     printf("%s\n", line);
 }
@@ -571,9 +581,12 @@ static void do_set(const char *sub, spk_cap_t cap, int argc, char **argv)
         [SPK_SET_TIMEOUT] = "no reply from the speaker",
         [SPK_SET_REFUSED] = "sent, but the speaker's state read back shows another value",
         [SPK_SET_FAILED] = "could not be sent",
+        [SPK_SET_RESTARTING] = "sent; the speaker restarts or drops the link, the value is read again "
+                               "after it reconnects",
     };
     const char *text = (unsigned)r < sizeof(k_text) / sizeof(k_text[0]) ? k_text[r] : "?";
-    cfg_console_reply(r == SPK_SET_CONFIRMED || r == SPK_SET_UNCONFIRMED, "spk %s: %s %s: %s", sub,
+    cfg_console_reply(r == SPK_SET_CONFIRMED || r == SPK_SET_UNCONFIRMED || r == SPK_SET_RESTARTING,
+                      "spk %s: %s %s: %s", sub,
                       spk_cap_name(cap), spk_set_result_name(r), text);
 }
 

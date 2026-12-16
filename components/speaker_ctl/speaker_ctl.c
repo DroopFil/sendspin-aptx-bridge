@@ -47,14 +47,12 @@
 #include "spk_link.h"
 #include "spk_registry.h"
 #include "spk_sdp.h"
+#include "spk_set.h"
 #include "spk_util.h"
 
 static const char *TAG = "spk";
 
-#define REPLY_TIMEOUT_MS  3000
-#define CLOSE_TIMEOUT_MS  10000
-#define ECHO_WAIT_MS      300    /* a write's echo, when the speaker sends one */
-#define RECHECK_DELAY_MS  500    /* before the second read-back of a write that does not show yet */
+#define CLOSE_TIMEOUT_MS  10000   /* reply, echo and recheck times are in spk_set.h */
 
 #define EVT_CLOSE  BIT0
 #define EVT_FRAME  BIT1
@@ -349,10 +347,15 @@ static esp_err_t ensure_open(const spk_ctl_opts_t *o, const spk_driver_t *drv, c
 /*
  * Sends rq (with v for a write) through the gate and waits up to timeout_ms
  * for its reply. ESP_ERR_NOT_ALLOWED: refused by the gate; ESP_ERR_INVALID_ARG:
- * the value is out of the row's bounds.
+ * the value is out of the row's bounds; ESP_ERR_INVALID_STATE: the channel
+ * is not open, or closed while waiting. *sent (may be NULL) tells whether the
+ * frame was handed to the transport.
  */
-static esp_err_t request(const spk_request_t *rq, const spk_setval_t *v, uint32_t timeout_ms)
+static esp_err_t request(const spk_request_t *rq, const spk_setval_t *v, uint32_t timeout_ms, bool *sent)
 {
+    if (sent) {
+        *sent = false;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_sess == NULL || !s_open) {
         xSemaphoreGive(s_lock);
@@ -377,6 +380,9 @@ static esp_err_t request(const spk_request_t *rq, const spk_setval_t *v, uint32_
     } else if (sr == SPK_SEND_IO) {
         err = tr_err ? tr_err : ESP_FAIL;
     } else {
+        if (sent) {
+            *sent = true;
+        }
 #if SPK_DIAG
         spk_hex(link.last_tx, link.last_tx_len, s_tx_hex, sizeof(s_tx_hex));
         printf("spk: tx %s\n", s_tx_hex);
@@ -441,7 +447,7 @@ static esp_err_t run(const spk_ctl_opts_t *o, uint32_t caps, bool diagnostic, bo
         res->n = (uint8_t)spk_link_plan(drv, caps, diagnostic, res->rq, SPK_CTL_MAX_REQ);
         bool any = false;
         for (unsigned i = 0; i < res->n; i++) {
-            res->err[i] = request(res->rq[i], NULL, REPLY_TIMEOUT_MS);
+            res->err[i] = request(res->rq[i], NULL, SPK_SET_REPLY_MS, NULL);
             any = any || res->err[i] == ESP_OK;
         }
         if (res->n && !any) {
@@ -537,25 +543,80 @@ void spk_ctl_counters(spk_ctl_counters_t *c)
 
 /* --- Writes (caller's task, under s_run) ----------------------------------------------------- */
 
-/*
- * Reads rd and compares the state of s->cap with v: 1, 0, -1 as
- * spk_setting_compare(); -2 when the read failed, with request()'s code in *err.
- */
-static int read_and_compare(const spk_request_t *rd, const spk_setting_t *s, const spk_setval_t *v, esp_err_t *err)
+/* The service's side of spk_set_sequence(); runs under s_run. */
+static spk_io_t set_request(void *ctx, const spk_request_t *rq, const spk_setval_t *v, uint32_t timeout_ms)
 {
-    /* A reply that does not decode must not leave an older value standing. */
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_state.valid &= ~SPK_CAP_BIT(s->cap);
-    xSemaphoreGive(s_lock);
-    *err = request(rd, NULL, REPLY_TIMEOUT_MS);
-    if (*err != ESP_OK) {
-        return -2;
+    (void)ctx;
+    bool sent = false;
+    esp_err_t err = request(rq, v, timeout_ms, &sent);
+    switch (err) {
+    case ESP_OK: return SPK_IO_OK;
+    case ESP_ERR_TIMEOUT: return SPK_IO_TIMEOUT;
+    case ESP_ERR_INVALID_STATE: return sent ? SPK_IO_CLOSED : SPK_IO_NO_CHANNEL;
+    case ESP_ERR_NOT_ALLOWED: return SPK_IO_REFUSED;
+    case ESP_ERR_INVALID_ARG: return SPK_IO_RANGE;
+    default: return SPK_IO_FAILED;
     }
+}
+
+static void set_invalidate(void *ctx, spk_cap_t cap)
+{
+    (void)ctx;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_state.valid &= ~SPK_CAP_BIT(cap);
+    xSemaphoreGive(s_lock);
+}
+
+static int set_compare(void *ctx, const spk_setting_t *s, const spk_setval_t *v)
+{
+    (void)ctx;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     int c = spk_setting_compare(s, v, &s_state);
     xSemaphoreGive(s_lock);
     return c;
 }
+
+static void set_delay(void *ctx, uint32_t ms)
+{
+    (void)ctx;
+    vTaskDelay(pdMS_TO_TICKS(ms));
+}
+
+/*
+ * The speaker is about to change the codecs it offers: the bridge's record
+ * of them would otherwise keep a codec it no longer has as the one to ask
+ * for, or keep one it now has out of the endpoints for good. Clearing it
+ * makes the next link learn them again.
+ */
+static void set_codecs_change(void *ctx)
+{
+    (void)ctx;
+    esp_err_t err = bt_source_clear_peer_caps();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "the speaker's codec record could not be cleared: %s", esp_err_to_name(err));
+    }
+}
+
+/* After a write that restarts the speaker: the session is freed by the closed event. */
+static void set_drop_channel(void *ctx)
+{
+    (void)ctx;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const spk_transport_t *tr = s_open ? s_tr : NULL;
+    xSemaphoreGive(s_lock);
+    if (tr) {
+        tr->close();
+    }
+}
+
+static const spk_set_ops_t k_set_ops = {
+    .request = set_request,
+    .invalidate = set_invalidate,
+    .compare = set_compare,
+    .delay = set_delay,
+    .codecs_change = set_codecs_change,
+    .drop_channel = set_drop_channel,
+};
 
 static spk_set_result_t set_locked(spk_cap_t cap, const spk_setval_t *v)
 {
@@ -583,39 +644,7 @@ static spk_set_result_t set_locked(spk_cap_t cap, const spk_setval_t *v)
     if (err != ESP_OK) {
         return SPK_SET_NO_LINK;
     }
-
-    spk_set_result_t r = SPK_SET_UNCONFIRMED;
-    /* The state before the write, in the layout the driver knows: a speaker
-     * that does not answer it, or answers in another layout, gets no write. */
-    int before = rd ? read_and_compare(rd, row->setting, v, &err) : 0;
-    if (before == -2) {
-        r = err == ESP_ERR_TIMEOUT ? SPK_SET_TIMEOUT : err == ESP_ERR_INVALID_STATE ? SPK_SET_NO_LINK : SPK_SET_FAILED;
-    } else if (rd && before == -1) {
-        r = SPK_SET_NO_STATE;
-    } else {
-        err = request(row, v, ECHO_WAIT_MS);
-        if (err == ESP_ERR_INVALID_ARG) {
-            r = SPK_SET_RANGE;
-        } else if (err == ESP_ERR_NOT_ALLOWED) {
-            r = SPK_SET_NOT_SUPPORTED;
-        } else if (err == ESP_ERR_INVALID_STATE) {
-            r = SPK_SET_NO_LINK;
-        } else if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
-            r = SPK_SET_FAILED;   /* no echo (timeout) is normal: the read-back decides */
-        } else if (rd) {
-            int c = read_and_compare(rd, row->setting, v, &err);
-            if (c == 0) {
-                vTaskDelay(pdMS_TO_TICKS(RECHECK_DELAY_MS));
-                c = read_and_compare(rd, row->setting, v, &err);
-            }
-            if (c == -2) {
-                /* Sent; the read-back got no reply (or the channel closed meanwhile). */
-                r = err == ESP_ERR_TIMEOUT || err == ESP_ERR_INVALID_STATE ? SPK_SET_TIMEOUT : SPK_SET_FAILED;
-            } else {
-                r = c == 1 ? SPK_SET_CONFIRMED : c == 0 ? SPK_SET_REFUSED : SPK_SET_UNCONFIRMED;
-            }
-        }
-    }
+    spk_set_result_t r = spk_set_sequence(&k_set_ops, row, rd, v);
     spk_ctl_idle_arm();
     return r;
 }

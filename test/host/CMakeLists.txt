@@ -175,6 +175,7 @@ add_library(speaker_ctl_host STATIC
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_util.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_frame_mcl.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_link.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_set.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_registry.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_drv_soundcore.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_driver_list.c")
@@ -187,6 +188,7 @@ add_library(speaker_ctl_host_ro STATIC
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_util.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_frame_mcl.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_link.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_set.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_registry.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_drv_soundcore.c"
     "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_driver_list.c")

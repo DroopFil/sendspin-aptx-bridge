@@ -9,7 +9,7 @@
 const char *spk_cap_name(spk_cap_t c)
 {
     static const char *const k_names[SPK_CAP_COUNT] = {
-        "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve",
+        "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve", "hq_codec",
     };
     return (unsigned)c < SPK_CAP_COUNT ? k_names[c] : "?";
 }
@@ -28,9 +28,19 @@ const char *spk_set_result_name(spk_set_result_t r)
 {
     static const char *const k_names[] = {
         "confirmed", "unconfirmed", "not-supported", "out-of-range", "no-link",
-        "no-state", "timeout", "refused", "failed",
+        "no-state", "timeout", "refused", "failed", "restarting",
     };
     return (unsigned)r < sizeof(k_names) / sizeof(k_names[0]) ? k_names[r] : "?";
+}
+
+const char *spk_setting_choice_name(const spk_setting_t *s, int v)
+{
+    for (unsigned i = 0; s != NULL && s->kind == SPK_SET_KIND_CHOICE && s->choices != NULL && i < s->n_choices; i++) {
+        if (s->choices[i].id == v) {
+            return s->choices[i].name;
+        }
+    }
+    return NULL;
 }
 
 static bool in_steps(const spk_setting_t *s, int v)

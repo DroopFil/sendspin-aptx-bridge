@@ -23,6 +23,7 @@ typedef enum {
     SPK_CAP_VOLUME,      /* INT: the speaker's own steps, min..max */
     SPK_CAP_EQ_PRESET,   /* INT: the speaker's preset id; speaker_ctl_value_name() names it */
     SPK_CAP_EQ_CURVE,    /* LIST: gain per band in tenths of a dB; the driver gives the band frequencies */
+    SPK_CAP_HQ_CODEC,    /* INT: the speaker's own codec mode (which codecs it offers); a choice the driver names */
     SPK_CAP_COUNT
 } spk_cap_t;
 
@@ -53,7 +54,7 @@ typedef struct {
     spk_value_t v[SPK_CAP_COUNT];
 } spk_state_t;
 
-/* "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve"; "?" otherwise. */
+/* "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve", "hq_codec"; "?" otherwise. */
 const char *spk_cap_name(spk_cap_t c);
 
 /* The capability called name, or SPK_CAP_COUNT. */
@@ -77,9 +78,21 @@ typedef struct {
     const char *name;     /* no spaces; console input and display */
 } spk_choice_t;
 
+/*
+ * What applying a setting does besides changing the value (spk_setting_t.flags):
+ *   SPK_SET_F_RESTARTS  the speaker restarts or drops its links to apply it,
+ *                       so the read-back after the write may get no answer;
+ *   SPK_SET_F_CODECS    it changes the codecs the speaker offers on its
+ *                       audio link, so what the bridge has learned about
+ *                       them no longer holds.
+ */
+#define SPK_SET_F_RESTARTS  0x01u
+#define SPK_SET_F_CODECS    0x02u
+
 typedef struct {
     uint8_t cap;                    /* spk_cap_t */
     uint8_t kind;                   /* spk_set_kind_t */
+    uint8_t flags;                  /* SPK_SET_F_* */
     int16_t min, max, step;         /* INT and BANDS; step >= 1 */
     const char *unit;               /* INT: unit for display */
     const spk_choice_t *choices;    /* CHOICE */
@@ -104,10 +117,15 @@ typedef enum {
     SPK_SET_TIMEOUT,         /* no reply: to the read before the write (nothing sent) or to the read-back */
     SPK_SET_REFUSED,         /* sent, but the state read back shows another value */
     SPK_SET_FAILED,          /* could not be sent: transport error or no memory */
+    SPK_SET_RESTARTING,      /* sent; a setting with SPK_SET_F_RESTARTS whose channel closed or fell silent
+                              * before the read-back: the next query after the speaker reconnects reads it */
 } spk_set_result_t;
 
-/* "confirmed", "unconfirmed", "not-supported", ...; "?" otherwise. */
+/* "confirmed", "unconfirmed", "not-supported", ..., "restarting"; "?" otherwise. */
 const char *spk_set_result_name(spk_set_result_t r);
+
+/* CHOICE: the name of the choice with id v; NULL for another kind or an unknown id. */
+const char *spk_setting_choice_name(const spk_setting_t *s, int v);
 
 /* True when v fits s: count, range, step, or one of the choices. */
 bool spk_setting_check(const spk_setting_t *s, const spk_setval_t *v);
