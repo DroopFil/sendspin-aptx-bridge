@@ -1,0 +1,15 @@
+# The mDNS responder's static buffers in external RAM: the packet it
+# assembles for sending, the name buffers and the name decoded from a
+# received packet. They are used by the mDNS task (whose stack is already in
+# external RAM) and by its receive callback in lwIP's task, never with the
+# flash cache disabled; a packet is copied into a network buffer before it
+# is sent. In internal RAM they cost heap that the radio stacks and the
+# audio path's working memory need. The component comes from the registry
+# and is not edited; this fragment maps its objects from here.
+[mapping:sendspin_player_mdns_extram]
+archive: libespressif__mdns.a
+entries:
+    if ESP_ALLOW_BSS_SEG_EXTERNAL_MEMORY = y:
+        mdns_send (extram_bss)
+        mdns_receive (extram_bss)
+        mdns_utils (extram_bss)

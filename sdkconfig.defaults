@@ -119,13 +119,24 @@ CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y
 CONFIG_BT_BLE_DYNAMIC_ENV_MEMORY=y
-# BSS stays in internal RAM. Task stacks are internal unless a task asks for
-# PSRAM: the Sendspin library's protocol and HTTP server tasks do (see
-# components/sendspin_player), which frees internal RAM for the radio
-# stacks. A task whose stack is in PSRAM must never write flash or be
-# timing critical: it cannot run while the flash cache is disabled.
-CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=n
+# The static data of the Wi-Fi driver, lwIP and the supplicant goes to PSRAM
+# (ESP-IDF places their .bss there with this option; variables marked
+# EXT_RAM_BSS_ATTR follow). That data is touched per packet and costs some
+# processor time from PSRAM; the internal RAM it frees is what lets the FLAC
+# decoder keep its working memory inside, which saves several times more
+# (docs/DECISIONS.md, Memory). The rest of BSS stays internal. Task stacks
+# are internal unless a task asks for PSRAM: the Sendspin library's protocol
+# and HTTP server tasks do (see components/sendspin_player), which frees
+# internal RAM for the radio stacks. A task whose stack is in PSRAM must
+# never write flash or be timing critical: it cannot run while the flash
+# cache is disabled.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
+# No bank-switching reserve in external RAM: it serves only the high-memory
+# API, which the bridge does not use, and the largest audio buffer a
+# high-rate offer asks for (sendspin_player/ss_buf_auto.h) does not fit
+# beside it.
+CONFIG_SPIRAM_BANKSWITCH_ENABLE=n
 
 # --- Wi-Fi / lwIP -----------------------------------------------------------
 # A station, plus the set-up access point (CONFIG_BRIDGE_SETUP_AP, which
@@ -197,4 +208,13 @@ CONFIG_MDNS_ENABLE_CONSOLE_CLI=n
 CONFIG_MDNS_ENABLE_BROWSE=n
 CONFIG_MDNS_PREDEF_NETIF_AP=n
 # mDNS records and packets in PSRAM: internal RAM is the scarce resource.
+# Its static send and name buffers follow through a linker fragment
+# (components/sendspin_player/mdns_extram.lf).
 CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+# The mDNS task's stack in PSRAM as well: a low-priority task that never
+# writes flash and is not timing critical, so its stack is a buffer by
+# nature and the internal RAM it frees goes to the audio path's working
+# memory (see docs/DECISIONS.md, Memory).
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+# No board-specific parts: the board's Kconfig default (generic). A board
+# with parts of its own is an overlay (tools/sdkconfig.overlay.lilygo).

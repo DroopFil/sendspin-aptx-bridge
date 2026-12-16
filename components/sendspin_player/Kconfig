@@ -1,0 +1,100 @@
+menu "Sendspin player (sendspin_player)"
+
+    config SENDSPIN_PLAYER_SYNC_TASK_CORE
+        int "Core of the library's decode thread (SsSync); -1: either"
+        range -1 1
+        default -1
+        help
+            The library creates its decode thread without core affinity.
+            A link-time wrapper of esp_pthread_set_cfg() (ss_threads.c)
+            pins it to this core. -1 leaves it free to run on either
+            core. The console command "sendspin threads" changes the value
+            until the next reboot; it applies at the next client start.
+
+    config SENDSPIN_PLAYER_SYNC_TASK_PRIO
+        int "Priority of the decode thread (SsSync); 0: the library's"
+        range 0 19
+        default 0
+        help
+            0 keeps the priority the library asks for.
+
+    config SENDSPIN_PLAYER_PROTO_TASK_CORE
+        int "Core of the library's protocol thread (SsProto); -1: either"
+        range -1 1
+        default -1
+        help
+            As SENDSPIN_PLAYER_SYNC_TASK_CORE, for the thread that decrypts
+            and handles the server's messages.
+
+    config SENDSPIN_PLAYER_PROTO_TASK_PRIO
+        int "Priority of the protocol thread (SsProto); 0: the library's"
+        range 0 19
+        default 0
+
+    config SENDSPIN_PLAYER_HTTPD_TASK_CORE
+        int "Core of the library's WebSocket server task (httpd); -1: either"
+        range -1 1
+        default 0
+        help
+            The library starts esp_http_server without core affinity; a
+            wrapper of httpd_start() (ss_threads.c) pins its task to this
+            core. The task reads the audio connection: every received
+            byte is copied out of the network stack's buffers, the
+            socket layer's queues and window updates run for every read,
+            and the buffers are freed back to the Wi-Fi driver. On the
+            core of the decoder and the encoder that work competes with
+            both when the stream must catch up after a delivery gap, and
+            the decoder falls behind until whole chunks arrive after their
+            play time. Core 0, where the network stack runs, takes that
+            load off them; SENDSPIN_PLAYER_HTTPD_TASK_PRIO keeps the task
+            below the radio and network tasks there. -1 (either) or 1
+            put it back beside the decoder; "sendspin threads" changes it
+            until the next reboot.
+
+    config SENDSPIN_PLAYER_HTTPD_TASK_PRIO
+        int "Priority of the WebSocket server task (httpd); 0: the library's"
+        range 0 19
+        default 17
+        help
+            On core 0 the task must stay below the Wi-Fi, Bluetooth
+            controller and host, and network stack tasks, so it can never
+            delay their work; 17 is below all of them and above the
+            application's other tasks there. 0 keeps the priority the
+            library asks for.
+
+    config SENDSPIN_PLAYER_DECODER_INTERNAL_MAX
+        int "Largest FLAC decoder buffer placed in internal RAM (bytes; 0: none)"
+        range 0 65536
+        default 16384
+        help
+            The FLAC decoder's block of samples (four bytes per sample and
+            channel) and the library's output buffer (the decoded block,
+            packed) are working memory: the decoder writes and reads them for
+            every sample. From internal RAM they cost about half the
+            processor time per byte they cost from PSRAM, where the network
+            receive, the decoder and the encoder share the cache and the
+            bus. A buffer up to this size goes to internal RAM when the
+            internal heap keeps, after it, what the Bluetooth stream will
+            still take at the stream's rate (its PCM buffer and the encoder's
+            tables, which a switch of the link to that rate allocates after
+            the stream has started) plus
+            SENDSPIN_PLAYER_DECODER_INTERNAL_RESERVE; the block is placed
+            before the output buffer. Larger buffers, and any that do not
+            fit, go to PSRAM (internal RAM only if PSRAM fails). 16384
+            admits both buffers of streams with blocks of up to 2048 frames
+            of stereo audio (16 KB and 12 KB at 24 bits); 4096-frame blocks
+            stay in PSRAM. Every stream decides afresh: the buffers are given
+            back whenever the decoder goes idle (ss_decmem_hooks.cpp). 0
+            keeps them in PSRAM.
+
+    config SENDSPIN_PLAYER_DECODER_INTERNAL_RESERVE
+        int "Internal heap that must stay free beside the stream's needs (bytes)"
+        range 0 131072
+        default 26624
+        help
+            A decoder buffer goes to internal RAM only if, after it and after
+            what the Bluetooth stream will still take at the stream's rate,
+            at least this much internal heap stays free, so that the radio
+            stacks keep their room for the whole stream.
+
+endmenu
