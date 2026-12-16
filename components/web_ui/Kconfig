@@ -1,0 +1,38 @@
+menu "Status page (web_ui)"
+
+    config BRIDGE_WEB_UI
+        bool "Status page and codec choice on the Sendspin server's port"
+        depends on BRIDGE_OTA
+        default y
+        help
+            A small page at / on the port of the Sendspin library's HTTP
+            server (the audio WebSocket's server; no second server): live
+            figures every 2 s, the codec preference, LDAC quality and
+            highest sampling rate to choose, and a configuration part: the
+            Wi-Fi network (moved as a trial), the channel pin, the device
+            name, the access key and the access point's key. Changes go
+            through the console's set functions. The whole page, reads
+            included, needs the access key (the update port's ota_key) as
+            the password of the browser's prompt once one is stored; see
+            web_ui.h. The key lives with the update support
+            (BRIDGE_OTA), which the page therefore requires. Costs some KB of flash; its buffers are in external
+            RAM.
+
+    config BRIDGE_WEB_UI_SEARCH
+        bool "Pairing, the speaker's codecs and a device search on the page"
+        depends on BRIDGE_WEB_UI
+        default y
+        help
+            The page shows the target speaker, its pairing and link, the
+            server session, and what the bridge has learned of the
+            speaker's codecs (GET /api/speaker), and offers a device search
+            (POST /api/search, result at GET /api/search). The search only
+            lists the devices that answer: it changes no target, stored
+            address, pairing or codec record. It takes air time from a
+            running stream, so it is refused while audio streams unless the
+            request says to go ahead. A device of its result can be made
+            the target speaker (POST /api/speaker), through the same
+            setting function as the console's "speaker" command. Its list
+            (16 devices) is in external RAM.
+
+endmenu

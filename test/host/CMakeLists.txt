@@ -285,6 +285,7 @@ add_subdirectory(board_modem)
 add_subdirectory(flac_stream)
 add_subdirectory(fastaead)
 add_subdirectory(faac)
+add_subdirectory(web_ui)
 add_subdirectory(panic_note)
 
 get_property(_left_out GLOBAL PROPERTY HOST_TESTS_LEFT_OUT)

@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bridge</title>
+<style>
+body{font:15px/1.4 system-ui,sans-serif;margin:0;padding:12px;background:#f4f5f7;color:#222}
+h1{font-size:19px;margin:0 0 2px}
+.sub{color:#666;font-size:13px;margin-bottom:10px}
+.card{background:#fff;border-radius:8px;padding:10px 12px;margin:0 0 10px;box-shadow:0 1px 2px #0002;max-width:520px}
+.card h2{font-size:14px;margin:0 0 6px;color:#555;text-transform:uppercase;letter-spacing:.04em}
+table{border-collapse:collapse;width:100%}
+td{padding:3px 0;vertical-align:top}
+td:first-child{color:#666;width:48%}
+td:last-child{font-variant-numeric:tabular-nums}
+.bad{color:#b00020}
+label{display:block;margin:6px 0 2px;color:#555}
+select,input,button{font:inherit;padding:5px 8px;border-radius:6px;border:1px solid #bbb}
+button{background:#2d6cdf;color:#fff;border:0;margin-left:4px}
+button:disabled{background:#999}
+#msg,#smsg,#cmsg{margin-top:8px;font-size:13px;min-height:1em}
+h3{font-size:13px;margin:12px 0 4px;color:#555}
+details{margin:6px 0}summary{cursor:pointer;color:#2d6cdf}
+.warn{background:#fff3cd;color:#664d03;padding:6px 8px;border-radius:6px}
+.dim{color:#888;font-size:13px}
+#found td{padding:3px 4px 3px 0;width:auto}
+#found button{margin:0;padding:2px 8px}
+@media (prefers-color-scheme:dark){body{background:#16181b;color:#ddd}.card{background:#222529;box-shadow:none}td:first-child,.card h2,label,.sub{color:#999}}
+</style></head><body>
+<h1 id="name">Bridge</h1>
+<div class="sub" id="sub">connecting...</div>
+<div class="card"><h2>Playback</h2><table id="play"></table></div>
+<div class="card"><h2>Health</h2><table id="health"></table></div>
+<div class="card"><h2>Codec</h2>
+<div id="sets"></div>
+<div id="msg"></div></div>
+<div class="card" id="pcard" hidden><h2>Pairing</h2><table id="pair"></table></div>
+<div class="card" id="ccard" hidden><h2>Speaker codecs</h2><table id="caps"></table><div class="dim" id="capsnote"></div></div>
+<div class="card" id="scard" hidden><h2>Bluetooth search</h2>
+<button id="sbtn" style="margin:0">Search</button> <span class="dim" id="sstate"></span>
+<table id="found"></table><div id="smsg"></div></div>
+<div class="card" id="cfg" hidden><h2>Configuration</h2>
+<div id="access"></div>
+<h3>Wi-Fi</h3><table id="wifi"></table><div id="trial"></div>
+<details><summary>Move to another network</summary>
+<p class="dim">The bridge tries the new network for up to <span id="tlim">30</span> seconds. It keeps it only if it gets an address there; otherwise it goes back to the current network. Either way this page loses its connection for a while. Afterwards open <b id="where1"></b> (or the bridge's address from your router, port 8928) on the network the bridge ended up on. If it is on neither, it opens its own network <b id="apname"></b> within a few minutes: join it and open <b>http://192.168.4.1/</b>. The result is shown here when you are back.</p>
+<label for="w_ssid">Network name</label><input id="w_ssid" autocomplete="off" maxlength="32">
+<label for="w_pass">Password (empty for an open network)</label><input id="w_pass" type="password" autocomplete="new-password" maxlength="64">
+<button id="w_go">Try this network</button></details>
+<label for="w_ch">Wi-Fi channel</label><select id="w_ch"></select><button id="w_chgo">Apply</button>
+<div class="dim">Only the access point on this channel is joined. If several scans in a row do not find the network there, any channel is used again until the next connection on it.</div>
+<h3>Name</h3><input id="n_name" maxlength="63"><button id="n_go">Apply</button>
+<div class="dim">Shown in the music server; also the network name: <span id="host"></span>.</div>
+<h3>Access key</h3><div id="k_state"></div>
+<details><summary id="k_sum">Set the access key</summary>
+<p class="dim">8 to 63 characters. It protects this page and the update port. The browser asks for it (any user name, the key as password). The page uses plain HTTP: the key is only as private as the network.</p>
+<input id="k_1" type="password" autocomplete="new-password" placeholder="new key"> <input id="k_2" type="password" autocomplete="new-password" placeholder="again">
+<button id="k_go">Store</button></details>
+<h3>Own network (access point)</h3><div id="a_state"></div>
+<details><summary>Set its password</summary>
+<p class="dim">8 to 63 characters, or both fields empty for an open access point. Anyone who knows it can open this page through the access point.</p>
+<input id="a_1" type="password" autocomplete="new-password" placeholder="new password"> <input id="a_2" type="password" autocomplete="new-password" placeholder="again">
+<button id="a_go">Store</button></details>
+<div id="cmsg"></div></div>
+<script>
+var $=function(i){return document.getElementById(i)};
+var built=false,busy=false;
+var SETS=[["codec","Codec preference"],["ldac_q","LDAC quality"],["rate_max","Highest sampling rate"]];
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return"&#"+c.charCodeAt(0)+";"})}
+function rows(id,r){$(id).innerHTML=r.map(function(x){return"<tr><td>"+esc(x[0])+"</td><td"+(x[2]?' class="bad"':"")+">"+esc(x[1])+"</td></tr>"}).join("")}
+function dur(s){var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return(d?d+"d ":"")+h+"h "+m+"m"}
+function kb(b){return(b/1024).toFixed(1)+" KB"}
+function build(st){
+ var h="";
+ SETS.forEach(function(k){
+  var c=st.settings.choices[k[0]];
+  h+='<label for="s_'+k[0]+'">'+k[1]+'</label><select id="s_'+k[0]+'">'+c.map(function(v){return"<option>"+esc(v)+"</option>"}).join("")+'</select><button data-k="'+k[0]+'">Apply</button>';
+ });
+ $("sets").innerHTML=h;
+ SETS.forEach(function(k){$("s_"+k[0]).value=st.settings[k[0]]});
+ $("sets").onclick=function(e){var k=e.target.getAttribute("data-k");if(k)apply(k)};
+ built=true;
+}
+function show(st){
+ $("name").textContent=st.name;
+ $("sub").textContent="firmware "+st.version+", up "+dur(st.uptime_s);
+ var c=st.codec,cu=c.in_use;
+ if(c.rate_hz)cu+=", "+(c.rate_hz/1000)+" kHz"+(c.bits?" / "+c.bits+" bit":"");
+ if(c.level)cu+=", "+c.level+" "+c.kbps+" kbit/s";
+ if(c.enc_mem)cu+=", encoder memory "+c.enc_mem;
+ rows("play",[
+  ["Stream",st.stream],
+  ["Speaker",st.speaker.state+(st.speaker.name?" ("+st.speaker.name+")":"")],
+  ["Codec in use",cu],
+  ["Stored preference",st.settings.codec+(st.settings.codec=="ldac"&&!st.settings.has_ldac||st.settings.codec=="aac"&&!st.settings.has_aac?" (not in this image)":"")],
+  ["Wi-Fi",st.wifi.up?st.wifi.rssi+" dBm, channel "+st.wifi.channel:"down",!st.wifi.up]]);
+ var k=st.counters,i=st.idle_pct;
+ rows("health",[
+  ["Underruns",k.underruns+" ("+(k.underrun_ms/1000).toFixed(1)+" s)",k.underruns>0],
+  ["Sender drops (qfull)",k.qfull,k.qfull>0],
+  ["Late packets",k.late],
+  ["Resyncs",k.resyncs],
+  ["Free CPU core 0 / 1",i?i[0]+" % / "+i[1]+" %":"-"],
+  ["Internal RAM free / lowest",kb(st.heap.free)+" / "+kb(st.heap.min)]]);
+ if(!built){build(st);speaker();searchState();config()}
+ else if(lastSt!==null&&lastSt!=st.speaker.state)speaker();
+ lastSt=st.speaker.state;
+}
+var spk=null,lastSt=null,spolling=false;
+function hz(v){return v>=1000?(v/1000)+" kHz":v+" Hz"}
+function khz(a){return a&&a.length?a.map(function(v){return v/1000}).join(", ")+" kHz":"-"}
+function hdrs(){return{"Content-Type":"application/json"}}
+function post(u,b){return fetch(u,{method:"POST",headers:hdrs(),body:JSON.stringify(b)}).then(function(r){
+ if(r.status==401)return{ok:false,msg:"the access key is needed: reload the page to be asked for it"};
+ if(r.status==429)return{ok:false,msg:"a wrong access key was given; wait "+(r.headers.get("Retry-After")||"a few")+" s"};
+ return r.json()})}
+function speaker(){
+ fetch("/api/speaker",{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(showSpk).catch(function(){});
+}
+function showSpk(j){
+ spk=j;var p=j.pairing,t=p.target,c=j.codecs,o=j.ours;
+ $("pcard").hidden=$("ccard").hidden=false;$("scard").hidden=!j.features.search;
+ rows("pair",[
+  ["Target speaker",(t.name||"(no name)")+(t.addr?" "+t.addr:" (no address: searched by name)")],
+  ["Paired (bonded)",t.addr?(t.bonded?"yes":"no"):"-"],
+  ["Connection",p.state+(p.link.up&&p.link.addr&&p.link.addr!=t.addr?" with "+p.link.addr:"")],
+  ["Last disconnect",p.last_disconnect||"none since start",p.last_disconnect=="link loss"],
+  ["Links since start",p.connects+" up, "+p.disconnects+" down"],
+  ["Bluetooth role",(p.link.role||"-")+" (setting "+p.role_setting+")"],
+  ["Discoverable",p.pairing_window_s?"for "+p.pairing_window_s+" s":"no"],
+  ["Paired devices stored",p.bonds],
+  ["Music server",p.sendspin+(p.guest?" (guest access on)":"")]]);
+ var r=c.list.map(function(x){
+  var v=x.name+(x.in_use?" (in use)":"");
+  var d=x.speaker=="yes"?"offered":x.speaker=="no"?"not offered":"unknown";
+  if(x.rates)d+=", "+khz(x.rates);
+  if(x.channels)d+=", "+x.channels.join("/");
+  if(x.bits)d+=", "+x.bits.join("/")+" bit";
+  if(x.types)d+=", "+x.types.join("/");
+  if(x.max_bps)d+=", up to "+Math.round(x.max_bps/1000)+" kbit/s"+(x.vbr?" VBR":"");
+  if(!x.in_use)d+=" - "+x.why_text;
+  return[v,d,x.why=="not_chosen"];
+ });
+ if(j.link.codec!="none")r.push(["Link now",j.link.codec+", "+hz(j.link.rate_hz)+(j.link.bits?" / "+j.link.bits+" bit":"")]);
+ r.push(["This image",o.build.join(", ")+"; preference "+o.pref+": "+o.ranking.join(" > ")+(o.ldac_rates.length?"; LDAC endpoint "+khz(o.ldac_rates):"")]);
+ rows("caps",r);
+ $("capsnote").textContent=!c.known?"Nothing learned yet: the record is written on the first link.":
+  (c.stale?"The stored record was written by an image with other codecs and is not used. ":"")+
+  "Learned from "+c.addr+(t.addr&&c.addr!=t.addr?" (not the target)":"")+" at "+hz(c.learned_at_hz)+".";
+}
+function sname(d){return d.name||"(no name)"}
+function showSearch(j){
+ var s=j.state;
+ $("sstate").textContent=s=="searching"?"searching...":s=="refused"?"refused: "+j.why:s=="finished"?"done"+(j.why?" ("+j.why+")":"")+", "+j.devices.length+" found"+(j.dropped?" (more not listed)":""):"";
+ $("sstate").className=s=="refused"?"bad":"dim";
+ $("sbtn").disabled=s=="searching";
+ $("found").innerHTML=j.devices.map(function(d,i){
+  var m=[d.sink?"audio":"other"];if(d.target)m.push("target");if(d.bonded)m.push("paired");
+  return"<tr><td>"+esc(sname(d))+"<br><span class=dim>"+esc(d.addr)+"</span></td><td>"+(d.rssi==null?"-":d.rssi+" dBm")+"</td><td>"+esc(m.join(", "))+"</td><td>"+
+   (!d.target?'<button data-i="'+i+'">Use</button>':"")+"</td></tr>";
+ }).join("")+(j.truncated?"<tr><td class=dim>more found than fit the answer</td></tr>":"");
+ $("found").onclick=function(e){var i=e.target.getAttribute("data-i");if(i!=null)choose(j.devices[i])};
+ if(s=="searching"&&!spolling){spolling=true;setTimeout(function(){spolling=false;searchState()},1000)}
+}
+function searchState(){fetch("/api/search",{cache:"no-store"}).then(function(r){return r.json()}).then(showSearch).catch(function(){})}
+function smsg(t,bad){$("smsg").textContent=t;$("smsg").className=bad?"bad":""}
+function search(force){
+ smsg("");
+ fetch("/api/search",{method:"POST",headers:hdrs(),body:JSON.stringify(force?{force:true}:{})})
+ .then(function(r){if(r.status==401||r.status==429)return[r.status,{ok:false,msg:r.status==401?"access key needed: reload":"wait after a wrong key"}];return r.json().then(function(j){return[r.status,j]})})
+ .then(function(a){
+  if(a[0]==409&&!force){
+   if(confirm("Audio is playing. A search takes radio time from the speaker link and will disturb playback for about ten seconds. Search anyway?"))search(true);
+   else smsg("not started: "+a[1].msg,true);
+   return;
+  }
+  smsg(a[1].ok?"":a[1].msg,!a[1].ok);searchState();
+ }).catch(function(){smsg("no answer from the device",true)});
+}
+function choose(d){
+ var cur=spk&&spk.pairing.target,curTxt=cur&&(cur.name||cur.addr)?(cur.name||"(no name)")+(cur.addr?" "+cur.addr:""):"none";
+ if(!confirm("Make "+sname(d)+" ("+d.addr+") the target speaker?\n\nThe current speaker, "+curTxt+", will be replaced and the bridge connects to the new one. A speaker it has not paired with must be in pairing mode."))return;
+ smsg("storing...");
+ post("/api/speaker",{addr:d.addr})
+ .then(function(j){smsg((j.ok?"":"refused: ")+j.msg,!j.ok);speaker();searchState()})
+ .catch(function(){smsg("no answer from the device",true)});
+}
+$("sbtn").onclick=function(){search(false)};
+function poll(){
+ fetch("/api/state",{cache:"no-store"}).then(function(r){
+  if(r.status==401)throw"the access key is needed: reload the page to be asked for it";
+  if(r.status==429)throw"a wrong access key was given; waiting";
+  return r.json()}).then(show)
+ .catch(function(e){$("sub").textContent=typeof e=="string"?e:"no answer from the device"})
+ .then(function(){setTimeout(poll,2000)});
+}
+function apply(k){
+ if(busy)return;busy=true;
+ var b={};b[k]=$("s_"+k).value;
+ $("msg").textContent="applying...";
+ post("/api/settings",b)
+ .then(function(j){$("msg").textContent=(j.ok?(j.accepted?"accepted: ":"stored: "):"refused: ")+j.msg;$("msg").className=j.ok?"":"bad"})
+ .catch(function(){$("msg").textContent="no answer from the device";$("msg").className="bad"})
+ .then(function(){busy=false});
+}
+var cf=null,cpoll=false;
+function cmsg(t,bad){$("cmsg").textContent=t;$("cmsg").className=bad?"bad":""}
+function config(){fetch("/api/config",{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(showCfg).catch(function(){})}
+function showCfg(j){
+ var first=!cf;cf=j;var w=j.wifi,t=j.trial,a=j.access,url="http://"+j.hostname+".local:"+j.port+"/";
+ $("cfg").hidden=false;
+ $("access").innerHTML=a.key_set?"":'<p class="warn">No access key is set: anyone on the network can open this page and change the settings. Set one below.</p>';
+ rows("wifi",[
+  ["Network",w.ssid==null?"none stored":w.ssid,w.ssid==null],
+  ["Connection",w.up?"connected, "+w.ip:"not connected"+(w.last_reason?" (last reason "+w.last_reason+")":""),!w.up],
+  ["Channel and signal",w.up?"channel "+w.channel+", "+w.rssi+" dBm":"-"],
+  ["Own network",j.ap.ssid+": "+(j.ap.on?"on":"off")+(j.ap.key_set?", with password":", open")],
+  ["This page reached",a.via_ap?"through the own network":"through the Wi-Fi network"]]);
+ var tt="";
+ if(t.state=="trying"||t.state=="storing")tt="Trying the network "+t.ssid+"...";
+ else if(t.state=="done")tt="The network "+t.ssid+" was taken"+(t.ip?" (address "+t.ip+")":"")+" and stored.";
+ else if(t.state=="failed")tt="The network "+t.ssid+" was not taken: "+t.why+". "+(w.ssid==null?"No network is stored; the bridge stays on its own network.":"The bridge went back to "+w.ssid+".");
+ $("trial").textContent=tt;$("trial").className=t.state=="failed"?"bad":"dim";
+ $("tlim").textContent=t.limit_s;$("where1").textContent=url;$("apname").textContent=j.ap.ssid;
+ $("host").textContent=j.hostname+".local";
+ $("k_state").textContent=a.key_set?"An access key is set."+(a.open?" It is not asked for on this connection: it comes through the own network, which has a password.":""):"No access key is set.";
+ $("k_state").className=a.key_set?"dim":"bad";
+ $("k_sum").textContent=a.key_set?"Change the access key":"Set an access key";
+ $("a_state").textContent=j.ap.ssid+(j.ap.key_set?" has a password.":" is open (no password).");
+ if(first){
+  var o="";for(var c=0;c<=w.wifi_ch_max;c++)o+="<option value="+c+">"+(c?c:"any")+"</option>";
+  $("w_ch").innerHTML=o;$("w_ch").value=w.wifi_ch;$("n_name").value=j.name;
+ }
+ if((t.state=="trying"||t.state=="storing")&&!cpoll){cpoll=true;setTimeout(function(){cpoll=false;config()},2000)}
+}
+function done(j){cmsg((j.ok?"":"refused: ")+j.msg,!j.ok);config()}
+function fail(){cmsg("no answer from the device",true)}
+$("w_go").onclick=function(){
+ var s=$("w_ssid").value,p=$("w_pass").value;
+ if(!s){cmsg("enter the network name",true);return}
+ if(!confirm("Try the network "+s+"?\n\nThis page loses its connection for a while. Afterwards open "+$("where1").textContent+" on the network the bridge ended up on, or join "+cf.ap.ssid+" and open http://192.168.4.1/ if it is on neither."))return;
+ post("/api/wifi",{ssid:s,password:p}).then(function(j){$("w_pass").value="";done(j)}).catch(function(){$("w_pass").value="";cmsg("the connection was lost, as expected; open the page again in a minute")});
+};
+$("w_chgo").onclick=function(){post("/api/settings",{wifi_ch:$("w_ch").value}).then(done).catch(fail)};
+$("n_go").onclick=function(){post("/api/settings",{name:$("n_name").value}).then(done).catch(fail)};
+function newkey(u,i1,i2,empty,warn){
+ var k=$(i1).value,c=$(i2).value;
+ if(k!=c){cmsg("the two entries differ",true);return}
+ if(!k&&!empty){cmsg("enter the key twice",true);return}
+ if(!confirm(warn))return;
+ post(u,{key:k,confirm:c}).then(function(j){$(i1).value=$(i2).value="";done(j)}).catch(function(){$(i1).value=$(i2).value="";fail()});
+}
+$("k_go").onclick=function(){newkey("/api/key","k_1","k_2",false,"Store the new access key? The browser then asks for it; keep it somewhere safe, the page cannot show it.")};
+$("a_go").onclick=function(){newkey("/api/ap_key","a_1","a_2",true,"Store the new password of the own network? Anyone connected to it now is disconnected and must join again with the new password.")};
+poll();
+</script></body></html>
