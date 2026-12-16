@@ -1,0 +1,22 @@
+# Closed ESP-IDF archives the radio part of the coexistence policy relies on
+# (components/coex_policy/coex_policy_radio.c). The own scheme table, the lead write and the hooks are compiled only
+# when the archives of the ESP-IDF in use have exactly these hashes; any
+# difference builds coex_policy_radio_none.c instead (no own table), and
+# tools/ci/build-firmware.sh stops the release target.
+#
+# Changed only together with tools/ci/idf-version, and only after the
+# steps of "Moving the ESP-IDF pin" in components/coex_policy/README.md
+# passed on the new commit: the offsets and objects listed in
+# coex_policy_libs.h re-read, the table list of coex_policy_tables.h
+# regenerated, the board checks run.
+#
+# Format: sha256sum's (hash, two spaces, path below IDF_PATH), so
+#   (cd "$IDF_PATH" && grep -E '^[0-9a-f]{64} ' <this file> | sha256sum -c)
+# checks it by hand; plus the coexistence library's version string and the
+# ESP-IDF commit the hashes belong to.
+idf-commit cdac4ae79ef57e1fdf687468f907ef855bc3ad1e
+coex-version 2.0.0
+bad760d09281d40e042f09870503b78f2497fee9f3c5404929fdaa99007e6025  components/esp_coex/lib/esp32/libcoexist.a
+5d032b395c3066d82bac5dc9396d02ab9598141774af63edebb1c97d02bad986  components/esp_wifi/lib/esp32/libpp.a
+bb5889d33cf298f515ccd2bf4c66f83ab4ab8eba864323562e0fa9f7e0f66346  components/esp_wifi/lib/esp32/libnet80211.a
+ab9fbbdeca32475fc407e4f6dcdeb509a281ea3d7e3cedce4f5e361be2ccd2e2  components/bt/controller/lib_esp32/esp32/libbtdm_app.a

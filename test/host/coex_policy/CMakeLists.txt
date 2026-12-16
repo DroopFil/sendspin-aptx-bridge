@@ -111,3 +111,45 @@ foreach(seed 2 3 6 7 10 11)
                      -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reference
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/check_reference.cmake)
 endforeach()
+
+# --- Radio part (coex_policy_radio.c) against stub symbols ------------------------
+#   coex_policy.radio.<case>          test_coex_radio: self-check, installation
+#                                     with read-back, lead guards, removal, the
+#                                     wrappers, pointer, restart distances,
+#                                     receive tap, observer
+#   coex_policy.radio.force_<name>    one forced guard failure each (the test
+#                                     switch), ending on the
+#                                     library's table
+#   coex_policy.radio_none            coex_policy_radio_none.c
+# radio_shim/ stands in for the ESP-IDF headers the file includes;
+# radio_stubs.c for the closed libraries, the __real_ functions behind the
+# wrappers and the clock.
+
+add_executable(test_coex_radio
+    test_coex_radio.c
+    radio_stubs.c
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_radio.c")
+target_include_directories(test_coex_radio PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/radio_shim"
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(test_coex_radio PRIVATE "COEX_POLICY_LIB_VERSION=\"2.0.0\"")
+target_link_libraries(test_coex_radio PRIVATE coex_policy_host)
+target_compile_options(test_coex_radio PRIVATE -Wall -Wextra -Werror)
+
+foreach(t presence selfcheck_table selfcheck_table_real selfcheck_wifi
+          selfcheck_hooks hook_rx_dead install install_busy lock_priority lead_follows_table lock_fail readback
+          reinstall pointer dists lead_pm_closed lead_cfg lead_running
+          lead_restore_foreign tap observer force_api)
+    add_test(NAME coex_policy.radio.${t} COMMAND test_coex_radio ${t})
+endforeach()
+foreach(f version image pointer getters interval pm idle lead dtim
+          hook-restart hook-rx readback behaviour watch)
+    add_test(NAME coex_policy.radio.force_${f} COMMAND test_coex_radio force_${f})
+endforeach()
+
+add_executable(test_coex_radio_none
+    test_coex_radio_none.c
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_radio_none.c")
+target_link_libraries(test_coex_radio_none PRIVATE coex_policy_host)
+target_compile_options(test_coex_radio_none PRIVATE -Wall -Wextra -Werror)
+add_test(NAME coex_policy.radio_none COMMAND test_coex_radio_none)
