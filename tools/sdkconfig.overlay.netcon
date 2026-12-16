@@ -1,0 +1,17 @@
+# Overlay "netcon" (development): the serial console over TCP
+# (components/netcon), for boards whose serial port cannot be reached.
+# Stacks anywhere on a list; it touches only its own options and the
+# socket count.
+#   idf.py -B build-netcon-wrover -DOVERLAY=netcon build
+#   nc <bridge address> 2323
+#
+# DEVELOPMENT IMAGES ONLY. There is no password and no command is held
+# back: anyone on the network who reaches the port controls the whole
+# console, stored secrets included (Wi-Fi credentials can be set, the
+# settings erased, the device restarted). Never use it in a released image.
+CONFIG_NETCON=y
+CONFIG_NETCON_PORT=2323
+# The listener, its client and a refused second connection need up to three
+# sockets next to the Sendspin server's; two more slots keep the server's
+# budget intact (a few dozen bytes of internal RAM).
+CONFIG_LWIP_MAX_SOCKETS=12

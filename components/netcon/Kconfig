@@ -1,0 +1,27 @@
+menu "Network console (netcon)"
+
+    config NETCON
+        bool "Serial console over TCP (development images only, no password)"
+        depends on LIBC_PICOLIBC
+        default n
+        help
+            Makes the serial console (commands and its output lines)
+            reachable over TCP on the Wi-Fi network, for boards whose serial
+            port cannot be reached. One client at a time, line based, usable
+            with nc or a telnet client in line mode.
+
+            There is no password and no command is held back: anyone on the
+            network who reaches the port controls the whole console, stored
+            secrets included (Wi-Fi credentials can be set, the settings
+            erased, the device restarted). For development images only,
+            never for released ones. Built by the overlay "netcon".
+
+    config NETCON_PORT
+        int "TCP port of the network console"
+        depends on NETCON
+        range 1 65535
+        default 2323
+        help
+            Used when the setting netcon_port is 0 (its default).
+
+endmenu

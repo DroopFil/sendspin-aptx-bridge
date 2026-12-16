@@ -27,6 +27,7 @@ idf_component_register(
         speaker_ctl
         sprof
         heap_low
+        netcon
         panic_note
         nvs_flash
         ota
