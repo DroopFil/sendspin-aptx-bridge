@@ -1,0 +1,17 @@
+# Overlay "dev" (development): console tools that a released image must
+# not carry. Stacks anywhere on a list, usually with "netcon".
+#   idf.py -B build-dev-wrover -DOVERLAY=netcon,dev build
+#
+# The capability probe (console "probe", components/bt_source/bt_capprobe.c).
+CONFIG_BT_SOURCE_CAPPROBE=y
+# SBC bitstream self-test and live packet capture (console "sbctest").
+CONFIG_BT_SOURCE_SBC_SELFTEST=y
+# Development console commands (components/config/Kconfig): "panic_note
+# abort|block", the measurement switches of "bt", "aac" and "coex", the
+# test tone, "fastaead selftest", and the speaker control channel's
+# diagnostics ("spk raw", "spk listen", "spk sdp", the overrides of "spk
+# info", the transport's step lines and the frame capture).
+CONFIG_BRIDGE_DEV_COMMANDS=y
+# Completion record of the Bluetooth send path (console "bt ackwin",
+# components/bt_source/bt_ackwin.c).
+CONFIG_BT_SOURCE_ACKWIN=y

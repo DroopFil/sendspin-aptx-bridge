@@ -40,6 +40,12 @@ if(CONFIG_BT_SOURCE_SBC_SELFTEST)
     list(APPEND bt_source_srcs "bt_sbctest.c")
 endif()
 
+# Completion record of the send path (development images): the host's HCI
+# send and receive callback are wrapped (below).
+if(CONFIG_BT_SOURCE_ACKWIN)
+    list(APPEND bt_source_srcs "bt_ackwin.c" "bt_ackwin_logic.c")
+endif()
+
 idf_component_register(
     SRCS ${bt_source_srcs}
     INCLUDE_DIRS
@@ -91,4 +97,13 @@ if(CONFIG_BT_SOURCE_CAPPROBE)
     set_source_files_properties(bt_capwrap.c PROPERTIES INCLUDE_DIRECTORIES "${capwrap_inc}")
     target_link_libraries(${COMPONENT_LIB} INTERFACE
         "-Wl,--wrap=AVDT_DiscoverReq" "-Wl,--wrap=AVDT_GetCapReq" "-Wl,--wrap=AVDT_GetAllCapReq")
+endif()
+# bt_ackwin.c: the host's hand-over of each HCI packet to the controller and
+# the controller's events (through the receive callback the host registers).
+# The linked image is checked for calls that bypass the wrappers
+# (board_wrap_checks() in tools/cmake/board.cmake); tools/ci/build-firmware.sh
+# checks that the product images do not carry them.
+if(CONFIG_BT_SOURCE_ACKWIN)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_vhci_host_send_packet"
+                                                     "-Wl,--wrap=esp_vhci_host_register_callback")
 endif()

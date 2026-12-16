@@ -39,6 +39,15 @@ foreach(t first_waits backoff bounded)
     add_test(NAME bt_source.media_retry_${t} COMMAND test_bt_media_retry ${t})
 endforeach()
 
+# Where in the coexistence period the controller completes packets: the
+# completion record of development images (bt_ackwin_logic.c).
+add_executable(test_bt_ackwin test_bt_ackwin.c "${FIRMWARE_COMPONENTS_DIR}/bt_source/bt_ackwin_logic.c")
+target_include_directories(test_bt_ackwin PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")
+target_compile_options(test_bt_ackwin PRIVATE -Wall -Wextra -Werror)
+foreach(t where edge_vs_mid fifo_and_handles per_window end_gap_backlog stale by_length clear_forget)
+    add_test(NAME bt_source.ackwin_${t} COMMAND test_bt_ackwin ${t})
+endforeach()
+
 # When the sender stops holding a refused packet (bt_tx_hold.h, header only).
 add_executable(test_bt_tx_hold test_bt_tx_hold.c)
 target_include_directories(test_bt_tx_hold PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")

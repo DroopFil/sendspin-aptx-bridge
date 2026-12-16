@@ -75,4 +75,21 @@ menu "Bluetooth A2DP source (bt_source)"
             external RAM while used; nothing is stored. Not for released
             images.
 
+    config BT_SOURCE_ACKWIN
+        bool "Completion record of the send path (console: bt ackwin)"
+        depends on BRIDGE_DEV_COMMANDS
+        default n
+        help
+            Development images: the console command "bt ackwin on|off|clear",
+            which records where in the coexistence period the controller
+            completes the packets the host hands to it (bt_ackwin.h): per
+            position of the hand-over the completion time and whether the
+            packet completed only after the next Wi-Fi window opened, and
+            per Bluetooth part the packets it completed. Wraps the host's
+            HCI send and receive callback at link time. Off by default at
+            every start; off, each HCI packet costs one flag test. The
+            record (about 5 KB) is allocated in internal RAM at the first
+            "on". Nothing is stored. Not for released images: it reaches
+            into the controller interface.
+
 endmenu
