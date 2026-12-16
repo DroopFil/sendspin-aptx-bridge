@@ -28,6 +28,25 @@ set(HOST_COMPONENT_WARNINGS
 # Helper scripts shared by all test groups.
 set(HOST_TEST_CMAKE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
+# Some groups and cases need inputs this file cannot provide: managed
+# components that only a firmware build fetches (micro-flac, sendspin-cpp,
+# libsodium, noise-c), ESP-IDF (IDF_PATH), the Xtensa compiler, ffmpeg.
+# Without one of them the part is left out, which a passing run does not
+# show; every such part is reported through host_test_left_out() and listed
+# at the end of the configuration. With HOST_TESTS_REQUIRE_ALL the first one
+# stops the configuration instead, so a run that must cover everything
+# (CI) cannot pass with a group missing. Inputs that are extra data by
+# design (LDAC_EXTRA_PCM_DIR, FAAC_EXTRA_PCM_DIR, FLAC_STREAM_MUSIC_DIR)
+# are not reported.
+option(HOST_TESTS_REQUIRE_ALL
+    "Stop the configuration when a test group or case is left out for a missing input" OFF)
+function(host_test_left_out what reason)
+    if(HOST_TESTS_REQUIRE_ALL)
+        message(FATAL_ERROR "${what} left out: ${reason} (HOST_TESTS_REQUIRE_ALL is on)")
+    endif()
+    set_property(GLOBAL APPEND PROPERTY HOST_TESTS_LEFT_OUT "${what}: ${reason}")
+endfunction()
+
 # --- Host builds of firmware components --------------------------------------
 
 # components/freeaptx, in both encoder configurations of the ESP-IDF
@@ -117,3 +136,14 @@ add_subdirectory(codec)
 add_subdirectory(audio_pipe)
 add_subdirectory(config)
 add_subdirectory(speaker_ctl)
+
+get_property(_left_out GLOBAL PROPERTY HOST_TESTS_LEFT_OUT)
+if(_left_out)
+    list(LENGTH _left_out _n)
+    set(_text "")
+    foreach(_l IN LISTS _left_out)
+        string(APPEND _text "\n  ${_l}")
+    endforeach()
+    message(WARNING "${_n} part(s) of the host suite left out for a missing input:${_text}\n"
+                    "Configure with -DHOST_TESTS_REQUIRE_ALL=ON to make this an error.")
+endif()
