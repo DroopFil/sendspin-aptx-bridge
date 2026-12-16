@@ -1,0 +1,32 @@
+idf_component_register(
+    SRCS
+        "rcv_main.c"
+        "rcv_start.c"
+        "rcv_status.c"
+        "rcv_key.c"
+        "rcv_net.c"
+        "rcv_http.c"
+        "rcv_update.c"
+    INCLUDE_DIRS "."
+    PRIV_REQUIRES
+        config
+        ota
+        app_update
+        bootloader_support
+        esp_image_verify
+        esp_partition
+        esp_system
+        esp_event
+        esp_netif
+        esp_wifi
+        esp_timer
+        esp_http_server
+        lwip
+        esp_psram
+        efuse
+        nvs_flash
+        spi_flash
+        console
+        heap
+        log
+        freertos)

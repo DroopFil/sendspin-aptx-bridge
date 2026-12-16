@@ -1,0 +1,149 @@
+# Recovery-only settings, applied after the repository's board defaults
+# (sdkconfig.defaults). The recovery image serves a page and, later, writes
+# the application partition; it plays no audio and has no Bluetooth. The
+# Bluetooth, Sendspin and mDNS lines of the shared defaults name options of
+# components this project does not build; ESP-IDF drops them with a note
+# ("unknown kconfig symbol") and no error.
+#
+# The image has to fit the recovery partition with a reserve, so everything
+# below trades diagnostics and unused protocol features for flash. Nothing
+# here removes a function the recovery page, the console or the update
+# path needs.
+
+# The partition table path is relative to this project directory.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../partitions.csv"
+
+# --- Compiler -----------------------------------------------------------------
+# Nothing in this image is time critical. Failed assertions and checks
+# abort (and so restart into recovery) without printing file, line and
+# expression; error codes are printed as numbers.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT=y
+CONFIG_ESP_ERR_TO_NAME_LOOKUP=n
+
+# --- Logging ------------------------------------------------------------------
+# ESP-IDF keeps warnings and errors; its info lines are compiled out. The
+# recovery's own lines (boot line, network mode and address) and those of
+# components/config stay: tools/cmake/log_level.cmake compiles them with an
+# info ceiling and app_main raises the run-time level. One global level is
+# enough, so the per-tag level table is left out.
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_TAG_LEVEL_IMPL_NONE=y
+
+# --- FreeRTOS -----------------------------------------------------------------
+# No task list or run-time statistics in this image.
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=n
+CONFIG_FREERTOS_USE_TRACE_FACILITY=n
+CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS=n
+# No timer needs interrupt dispatch here.
+CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD=n
+# No file system: no directory or terminal-control calls.
+CONFIG_VFS_SUPPORT_DIR=n
+CONFIG_VFS_SUPPORT_TERMIOS=n
+
+# --- Application parts -------------------------------------------------------------
+# The application's update side (ota_app.c, the descriptor that claims the
+# confirmation) is not part of recovery; it shares only the update logic.
+CONFIG_BRIDGE_OTA=n
+
+# --- No Bluetooth ---------------------------------------------------------------
+CONFIG_BT_ENABLED=n
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n
+
+# --- PSRAM ----------------------------------------------------------------------
+# Mapped, but not part of the heap and not used: an update is written to
+# flash as it arrives. It stays configured so that recovery is built with
+# the same external-RAM workaround as the application (tools/flash_plan.py
+# compares both). All stacks and network buffers are internal. A board
+# whose PSRAM fails still starts recovery (board_check_config(PSRAM_OPTIONAL));
+# the memory test is skipped.
+# No static data in external RAM either (the shared defaults allow it for
+# the application), and ESP-IDF offers the "ignore when missing" option only
+# without it.
+CONFIG_SPIRAM_USE_MEMMAP=y
+CONFIG_SPIRAM_MEMTEST=n
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=n
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=n
+CONFIG_SPIRAM_BANKSWITCH_ENABLE=y
+
+# --- Wi-Fi ----------------------------------------------------------------------
+# Station plus the set-up access point (WPA2 or open) with its DHCP server.
+# Credentials come from the settings namespace (components/config); the
+# driver keeps nothing of its own in NVS.
+CONFIG_BRIDGE_SETUP_AP=y
+CONFIG_LWIP_DHCPS=y
+CONFIG_ESP_WIFI_NVS_ENABLED=n
+# WPA2 and WPA3 personal as a station; no enterprise client, no
+# opportunistic wireless encryption for open networks, no SAE public-key
+# networks, no 192-bit suite. The access point is WPA2 only.
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=n
+CONFIG_ESP_WIFI_ENABLE_SAE_PK=n
+CONFIG_ESP_WIFI_GMAC_SUPPORT=n
+CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n
+# WPA3-SAE as a station: on, so recovery joins every network the
+# application joins. Overlay "recovery-no-wpa3" switches it off: smaller,
+# but a network that accepts WPA3 only can then not be joined and recovery
+# offers only its own access point there.
+CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y
+
+# Network buffers in internal RAM, sized for a page and an upload instead
+# of the application's audio stream (the shared defaults' network block
+# needs Wi-Fi and lwIP buffers in external RAM).
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+CONFIG_LWIP_WND_SCALE=n
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+CONFIG_LWIP_TCP_SACK_OUT=n
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_NO_AFFINITY=y
+
+# --- lwIP -----------------------------------------------------------------------
+# IPv6: on, as in the application. Overlay "recovery-no-ipv6" switches it
+# off: smaller, but the page is then reachable over IPv4 only.
+CONFIG_LWIP_IPV6=y
+CONFIG_LWIP_DNS_SUPPORT_MDNS_QUERIES=n
+
+# --- mbedTLS --------------------------------------------------------------------
+# Users: the Wi-Fi supplicant (WPA2, WPA3-SAE on the NIST P-256 and P-384
+# curves) and the image digest. Nothing here serves or uses TLS, parses
+# PEM, revocation lists or signing requests, or needs the other curves,
+# cipher modes, Diffie-Hellman over finite fields, or the hash and key
+# derivation functions listed. Error codes without their text. The
+# certificate bundle had only the enterprise client as its user.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
+CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y
+CONFIG_MBEDTLS_SSL_RENEGOTIATION=n
+CONFIG_MBEDTLS_PEM_PARSE_C=n
+CONFIG_MBEDTLS_PEM_WRITE_C=n
+CONFIG_MBEDTLS_X509_CRL_PARSE_C=n
+CONFIG_MBEDTLS_X509_CSR_PARSE_C=n
+CONFIG_MBEDTLS_CIPHER_MODE_XTS=n
+CONFIG_MBEDTLS_CIPHER_MODE_OFB=n
+CONFIG_MBEDTLS_CIPHER_MODE_CFB=n
+CONFIG_MBEDTLS_ERROR_STRINGS=n
+CONFIG_MBEDTLS_VERSION_C=n
+CONFIG_MBEDTLS_DHM_C=n
+CONFIG_MBEDTLS_PKCS5_C=n
+CONFIG_MBEDTLS_CHACHA20_C=n
+CONFIG_MBEDTLS_SHA3_C=n
+CONFIG_MBEDTLS_RIPEMD160_C=n
+CONFIG_MBEDTLS_ECJPAKE_C=n
+CONFIG_MBEDTLS_ECP_DP_SECP521R1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_SECP256K1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_BP256R1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_BP384R1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_BP512R1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_CURVE25519_ENABLED=n
+
+# System task stacks kept at their earlier sizes: the shared defaults size
+# them to the application's measured use, while recovery runs other
+# handlers on those tasks, has not been measured, and has internal RAM to
+# spare.
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=2304
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=3072

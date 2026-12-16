@@ -1,0 +1,6 @@
+# Overlay "recovery-no-ipv6": the recovery image without IPv6, for the
+# smallest recovery partition. The recovery page and the update path are
+# then reachable over IPv4 only (station address from DHCP, or the access
+# point at 192.168.4.1). Meant for the recovery project:
+#   (cd recovery && idf.py -B build-noipv6-wrover -DOVERLAY=recovery-no-ipv6 build)
+CONFIG_LWIP_IPV6=n

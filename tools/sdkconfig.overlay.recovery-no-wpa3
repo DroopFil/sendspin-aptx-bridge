@@ -1,0 +1,8 @@
+# Overlay "recovery-no-wpa3": the recovery image without WPA3-SAE as a
+# station, for the smallest recovery partition. Networks offering WPA2
+# (including WPA2/WPA3 transition mode) are still joined; a network that
+# accepts WPA3 only cannot be joined, and recovery then offers only its own
+# access point. Meant for the recovery project, usually with
+# recovery-no-ipv6:
+#   (cd recovery && idf.py -B build-small-wrover -DOVERLAY=recovery-no-ipv6,recovery-no-wpa3 build)
+CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=n
