@@ -43,7 +43,7 @@ class SourceRules(unittest.TestCase):
         bad = []
         scanned = 0
         for top in ("components/speaker_ctl", "main", "components/web_ui", "components/config", "sdkconfig.defaults",
-                    "docs/DEVELOPMENT.md", "tools/README.md"):
+                    "README.md", "docs/DEVELOPMENT.md", "tools/README.md"):
             for rel in files_under(top):
                 scanned += 1
                 if rel.startswith(os.path.join("components", "speaker_ctl", "drivers") + os.sep):
