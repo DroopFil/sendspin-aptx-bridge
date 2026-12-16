@@ -3,7 +3,7 @@
 Runs under the Windows Python that owns the COM port (see tools/monitor.sh),
 but is plain pyserial and works on any host.
 
-    serial_capture.py --port COM10 --seconds 20 [--reset] [--until REGEX]
+    serial_capture.py --port COM5 --seconds 20 [--reset] [--until REGEX]
 
 --reset pulses EN through RTS with IO0 (DTR) released, so the chip restarts
 into the application. Without --reset the port is opened without touching

@@ -11,7 +11,7 @@
 #   --elf FILE   decode "Backtrace:" lines with xtensa-esp32-elf-addr2line
 #                against FILE (needs the ESP-IDF environment on PATH)
 #
-# Environment: PORT (default COM10), see tools/env.sh.
+# Environment: PORT (required), see tools/env.sh.
 set -euo pipefail
 
 SECONDS_ARG=15

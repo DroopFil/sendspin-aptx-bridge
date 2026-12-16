@@ -12,7 +12,7 @@
 #   --until RE   stop as soon as a line matches RE (exit 1 if never seen)
 #
 # Output lines carry the host time offset in seconds; sent lines show as
-# ">>> LINE". Environment: PORT (default COM10), see tools/env.sh.
+# ">>> LINE". Environment: PORT (required), see tools/env.sh.
 set -euo pipefail
 
 if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then

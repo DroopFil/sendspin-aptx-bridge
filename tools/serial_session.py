@@ -3,7 +3,7 @@
 Runs under the Windows Python that owns the COM port (see tools/session.sh),
 but is plain pyserial and works on any host.
 
-    serial_session.py --port COM10 --seconds 60 [--reset] [--until REGEX]
+    serial_session.py --port COM5 --seconds 60 [--reset] [--until REGEX]
                       [--send 10:"bt stats"] [--send 20:"get delay"] ...
 
 Each --send is SECONDS:LINE, relative to the start of the capture; the line
@@ -44,6 +44,11 @@ def main() -> int:
         sends.append((float(t), line))
     sends.sort(key=lambda x: x[0])
     until = re.compile(args.until) if args.until else None
+    # Console bytes are decoded as UTF-8 with replacement characters; written
+    # to a file or pipe on Windows, stdout would use the ANSI code page and
+    # fail on such a character. UTF-8 always, whatever the environment says.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     out = sys.stdout
 
     ser = serial.Serial()

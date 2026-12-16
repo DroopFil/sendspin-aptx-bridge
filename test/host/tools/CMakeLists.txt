@@ -1,4 +1,10 @@
 # Tests for the Python scripts in tools/ (plain Python 3, no ESP-IDF).
+#   tools.size_report       tools/size_report.py: sdkconfig parsing, the slot
+#                           ceiling, the report on build directories made of
+#                           canned esp_idf_size output.
+#   tools.stats_summary     tools/stats_summary.py: idle, counter increases,
+#                           latemax and heap from canned console captures,
+#                           warm-up cut, restarts, side-by-side output.
 #   tools.static_ram        tools/static_ram.py: the static internal RAM of
 #                           an archive from a canned link map, and the
 #                           budget's exit status
@@ -28,7 +34,8 @@
 #                           skipped
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-foreach(t static_ram layout flash_plan factory_image wrap_check fragment_check overlay_check)
+
+foreach(t size_report stats_summary static_ram layout flash_plan factory_image wrap_check fragment_check overlay_check)
     add_test(NAME tools.${t}
              COMMAND Python3::Interpreter -B -m unittest -v test_${t}
              WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
