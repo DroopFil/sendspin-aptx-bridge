@@ -226,6 +226,15 @@ target_include_directories(coex_policy_host PUBLIC
     "${FIRMWARE_COMPONENTS_DIR}/coex_policy")
 target_compile_options(coex_policy_host PRIVATE -Wall -Wextra -Werror)
 
+# components/bt_source: the pure link policy (bt_conn_policy.c): role,
+# paging, slots of a media packet, the speaker's record. The rest of
+# bt_source is target-only.
+add_library(bt_conn_policy_host STATIC
+    "${FIRMWARE_COMPONENTS_DIR}/bt_source/bt_conn_policy.c")
+target_include_directories(bt_conn_policy_host PUBLIC
+    "${FIRMWARE_COMPONENTS_DIR}/bt_source")
+target_compile_options(bt_conn_policy_host PRIVATE -Wall -Wextra -Werror)
+
 # --- Test groups --------------------------------------------------------------
 
 add_subdirectory(freeaptx)
@@ -237,6 +246,7 @@ add_subdirectory(tools)
 add_subdirectory(ldac)
 add_subdirectory(ota)
 add_subdirectory(coex_policy)
+add_subdirectory(bt_source)
 add_subdirectory(board_modem)
 add_subdirectory(flac_stream)
 add_subdirectory(fastaead)
