@@ -1,7 +1,8 @@
 # Shared settings for the WSL -> Windows serial tools. Sourced, not run.
-# Every value can be overridden from the environment.
+# Values come from the environment, else from tools/env.local (untracked,
+# shell assignments such as PORT=COM5), else the defaults below.
 #
-#   PORT        Windows COM port of the board              (default COM10)
+#   PORT        Windows COM port of the board              (no default)
 #   BAUD        flashing baud rate                         (default 921600)
 #   WIN_PYTHON  Windows python.exe with esptool + pyserial (default: newest
 #               C:\Users\*\AppData\Local\Programs\Python\Python3*\python.exe)
@@ -12,7 +13,20 @@
 # \\wsl.localhost\ working directory some of them refuse to run or mangle
 # relative paths, so files are copied to WIN_STAGE first.
 
-PORT="${PORT:-COM10}"
+TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ -f "$TOOLS_DIR/env.local" ]; then
+    _env_port="${PORT:-}" _env_baud="${BAUD:-}" _env_py="${WIN_PYTHON:-}" _env_stage="${WIN_STAGE:-}"
+    . "$TOOLS_DIR/env.local"
+    PORT="${_env_port:-${PORT:-}}"
+    BAUD="${_env_baud:-${BAUD:-}}"
+    WIN_PYTHON="${_env_py:-${WIN_PYTHON:-}}"
+    WIN_STAGE="${_env_stage:-${WIN_STAGE:-}}"
+fi
+if [ -z "${PORT:-}" ]; then
+    echo "tools: no serial port; set PORT (for example PORT=COM5) or put it in tools/env.local" >&2
+    exit 2
+fi
 BAUD="${BAUD:-921600}"
 
 if [ -z "${WIN_PYTHON:-}" ]; then
@@ -27,8 +41,6 @@ if [ -z "${WIN_STAGE:-}" ]; then
     WIN_STAGE="$_win_user_dir/AppData/Local/Temp/esp32-aptx-bridge"
 fi
 mkdir -p "$WIN_STAGE"
-
-TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Run the Windows Python with WIN_STAGE as working directory.
 win_python() {
