@@ -35,6 +35,24 @@ menu "Sendspin player (sendspin_player)"
             level. The track starts this much later; playback's clock is
             not affected.
 
+    config SENDSPIN_PLAYER_SYNC_COUNTERS
+        bool "Count time-sync bursts, unanswered time messages and losses of sync"
+        default n
+        help
+            Counts the library's completed time-sync bursts, its time
+            messages that got no reply and its losses of sync, and tracks
+            when the next burst is due (sendspin_player_get_sync_counters(),
+            sendspin_player_burst_wait_ms()). Late replies are the earliest
+            sign that Wi-Fi does not deliver in time; the coexistence policy
+            reads them, and a Bluetooth page can be kept out of a burst.
+
+            The library reports unanswered messages and losses of sync only
+            as warning lines; a log tap recognises them (ss_sync.c), and the
+            strings it looks for are checked against the library by
+            tools/ci/check-logtap-strings.sh. Costs a few comparisons per
+            log line in the task that logs and about a hundred octets of
+            internal RAM. Off, the functions return zeros.
+
     config SENDSPIN_PLAYER_FLAC_STREAM
         bool "Decode FLAC frames with the streaming (windowed) decoder"
         default y

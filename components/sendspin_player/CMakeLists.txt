@@ -4,6 +4,10 @@
 # in sdkconfig (SENDSPIN_ENABLE_*).
 
 set(srcs "sendspin_player.cpp" "ss_client.cpp" "ss_console.cpp" "ss_rate.c" "ss_threads.c" "ss_decmem.c" "ss_decmem_hooks.cpp" "ss_wsrecv.c")
+if(CONFIG_SENDSPIN_PLAYER_SYNC_COUNTERS)
+    # Time-sync counters: the pure tracker and its log tap (ss_sync.h).
+    list(APPEND srcs "ss_sync_track.c" "ss_sync.c")
+endif()
 if(CONFIG_SENDSPIN_PLAYER_FLAC_STREAM)
     list(APPEND srcs "ss_flacdec.cpp")
     if(CONFIG_SENDSPIN_PLAYER_SYNC_OVERRIDE)
