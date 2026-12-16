@@ -15,6 +15,8 @@
 #   coex_policy.tt.<case>   test_coex_tt: tick-tock's decisions
 #                           (coex_policy_ttl.c) and the network task's
 #                           priority rule
+#   coex_policy.replay_*    coex_replay, the binary tools/coex_replay.py
+#                           drives, on a short synthetic input
 
 add_executable(test_coex_logic test_coex_logic.c)
 target_link_libraries(test_coex_logic PRIVATE coex_policy_host)
@@ -57,4 +59,55 @@ target_compile_options(test_coex_tt PRIVATE -Wall -Wextra -Werror)
 
 foreach(t tcpip_prio tt_prefill tt_phase tt_lowwater tt_want)
     add_test(NAME coex_policy.tt.${t} COMMAND test_coex_tt ${t})
+endforeach()
+
+add_executable(coex_replay coex_replay.c)
+target_link_libraries(coex_replay PRIVATE coex_policy_host)
+target_compile_options(coex_replay PRIVATE -Wall -Wextra -Werror)
+
+# A stream that settles into the own table, then seconds with underruns
+# in two of five: the replay must show the installation, the table kept,
+# and its removal at the stop.
+add_test(NAME coex_policy.replay_smoke
+         COMMAND ${CMAKE_COMMAND}
+                 -DREPLAY=$<TARGET_FILE:coex_replay>
+                 -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/replay_smoke.cxt
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/check_replay.cmake)
+
+# Decision reference: the policy's output per second on the trace
+# excerpts of replay/ (converted by tools/coex_replay.py into reference/
+# *.in) and on generated inputs (reference/gen_input.py with fixed seeds),
+# compared with the output the code gave before a change that must not
+# change a decision (reference/*.out, *.changes, *.sha256). A change that
+# is meant to change decisions writes the reference anew and says so.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(COEX_REF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/reference")
+foreach(r after_climb stress_at_limit stress_hold top_bt_blip track_change)
+    add_test(NAME coex_policy.reference.${r}
+             COMMAND ${CMAKE_COMMAND}
+                     -DREPLAY=$<TARGET_FILE:coex_replay>
+                     -DINPUT=${COEX_REF_DIR}/${r}.in
+                     -DEXPECT=${COEX_REF_DIR}/${r}.out
+                     -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reference
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_reference.cmake)
+endforeach()
+add_test(NAME coex_policy.reference.replay_smoke
+         COMMAND ${CMAKE_COMMAND}
+                 -DREPLAY=$<TARGET_FILE:coex_replay>
+                 -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/replay_smoke.cxt
+                 -DEXPECT=${COEX_REF_DIR}/replay_smoke.out
+                 -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reference
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/check_reference.cmake)
+foreach(seed 2 3 6 7 10 11)
+    add_test(NAME coex_policy.reference.gen${seed}
+             COMMAND ${CMAKE_COMMAND}
+                     -DREPLAY=$<TARGET_FILE:coex_replay>
+                     -DPYTHON=${Python3_EXECUTABLE}
+                     -DGEN=${COEX_REF_DIR}/gen_input.py
+                     -DSEED=${seed}
+                     -DSECONDS=3000
+                     -DEXPECT=${COEX_REF_DIR}/gen${seed}.changes
+                     -DEXPECT_SHA=${COEX_REF_DIR}/gen${seed}.sha256
+                     -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/reference
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_reference.cmake)
 endforeach()

@@ -1,0 +1,274 @@
+t=1000 ev=cfg st=idle acts=-
+t=1000 ev=wifi_up st=idle acts=-
+t=22980 ev=start st=settle acts=level:1(-)
+t=24969 st=stock tbl=stock lvl=1 wifi=- bt=ok sat=0 lossy=0 rule=settle acts=-
+t=31964 ev=stop st=idle acts=-
+t=32952 ev=start st=settle acts=level:1(-)
+t=34957 st=window tbl=3/12 lvl=1 wifi=- bt=ok sat=0 lossy=0 rule=settle acts=install:3/12
+t=65030 gap=16s
+t=195271 gap=18s
+t=290551 gap=12s
+t=323552 st=suspend tbl=stock lvl=1 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=remove
+t=328565 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=resume acts=-
+t=329567 ev=hold st=settle acts=-
+t=330574 st=window tbl=3/12 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:3/12
+t=337620 st=suspend tbl=stock lvl=1 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=remove
+t=338618 st=settle tbl=stock lvl=1 wifi=- bt=ok sat=0 lossy=0 rule=resume acts=-
+t=340639 st=window tbl=3/12 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:3/12
+t=342627 ev=wifi_lost st=suspend acts=remove
+t=344630 ev=wifi_up st=suspend acts=-
+t=349618 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=resume acts=-
+t=351618 st=window tbl=3/12 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:3/12
+t=352622 st=suspend tbl=stock lvl=1 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=remove
+t=353611 st=settle tbl=stock lvl=1 wifi=- bt=ok sat=0 lossy=0 rule=resume acts=-
+t=355611 st=window tbl=3/12 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:3/12
+t=356600 st=suspend tbl=stock lvl=1 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=remove
+t=357593 st=settle tbl=stock lvl=1 wifi=- bt=ok sat=0 lossy=0 rule=resume acts=-
+t=359574 st=window tbl=3/12 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:3/12
+t=479609 ev=wifi_lost st=suspend acts=remove
+t=487613 ev=wifi_up st=suspend acts=-
+t=491616 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=resume acts=-
+t=493614 st=window tbl=3/12 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:3/12
+t=521670 ev=hold st=window acts=-
+t=627676 gap=18s
+t=655715 ev=stop st=idle acts=remove
+t=695682 ev=start st=settle acts=level:1(settle)
+t=699683 st=window tbl=2/21 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:2/21,level:0(-)
+t=719659 gap=14s
+t=774362 gap=19s
+t=837428 st=suspend tbl=stock lvl=1 wifi=- bt=ok sat=9 lossy=0 rule=suspend acts=level:1(busy),remove
+t=839437 st=settle tbl=stock lvl=1 wifi=- bt=ok sat=7 lossy=0 rule=resume acts=level:1(settle)
+t=841419 st=window tbl=2/21 lvl=0 wifi=ok bt=ok sat=5 lossy=0 rule=settle acts=install:2/21,level:0(-)
+t=842415 st=suspend tbl=stock lvl=1 wifi=- bt=ok sat=3 lossy=0 rule=suspend acts=level:1(busy),remove
+t=847453 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=5 lossy=0 rule=resume acts=level:1(settle)
+t=849447 ev=wifi_lost st=suspend acts=level:1(busy)
+t=854422 ev=wifi_up st=suspend acts=-
+t=857439 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=5 lossy=0 rule=resume acts=level:1(settle)
+t=859447 st=suspend tbl=stock lvl=1 wifi=ok bt=ok sat=7 lossy=0 rule=suspend acts=level:1(busy)
+t=861432 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=7 lossy=0 rule=resume acts=level:1(settle)
+t=863455 st=window tbl=1/24 lvl=0 wifi=ok bt=ok sat=7 lossy=1 rule=settle acts=install:1/24,level:0(-)
+t=872459 ev=stop st=idle acts=remove
+t=895423 ev=start st=settle acts=level:2(settle)
+t=895423 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=9 lossy=0 rule=suspend acts=level:2(busy)
+t=920450 st=settle tbl=stock lvl=2 wifi=ok bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=922461 st=window tbl=1/27 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/27,level:1(link)
+t=932507 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=level:2(busy),remove
+t=934530 st=settle tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=936535 st=window tbl=1/27 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/27,level:1(link)
+t=943503 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=level:2(busy),remove
+t=947486 st=settle tbl=stock lvl=2 wifi=ok bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=949477 st=window tbl=1/27 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/27,level:1(link)
+t=950467 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=level:2(busy),remove
+t=952467 st=settle tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=954458 st=window tbl=1/27 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/27,level:1(link)
+t=955443 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=level:2(busy),remove
+t=959425 ev=hold st=suspend acts=-
+t=965417 st=settle tbl=stock lvl=2 wifi=ok bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=967390 st=window tbl=1/27 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/27,level:1(link)
+t=970358 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=level:2(busy),remove
+t=972351 st=settle tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=974344 st=window tbl=1/27 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/27,level:1(link)
+t=1091620 gap=13s
+t=1114995 gap=14s
+t=1156926 ev=wifi_lost st=suspend acts=level:2(busy),remove
+t=1161918 ev=wifi_up st=suspend acts=-
+t=1165896 st=settle tbl=stock lvl=2 wifi=ok bt=short sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=1167881 st=window tbl=1/27 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/27,level:1(link)
+t=1189898 gap=14s
+t=1197935 ev=wifi_lost st=suspend acts=level:2(busy),remove
+t=1204956 ev=wifi_up st=suspend acts=-
+t=1208946 st=settle tbl=stock lvl=2 wifi=ok bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=1210935 st=window tbl=1/21 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/21,level:1(link)
+t=1235941 ev=hold st=window acts=-
+t=1245934 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=level:2(busy),remove
+t=1264953 st=settle tbl=stock lvl=2 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=level:2(settle)
+t=1265952 st=settle tbl=stock lvl=2 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=1266956 st=window tbl=1/21 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/21,level:1(link)
+t=1334487 gap=4s
+t=1338474 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=level:2(busy),remove
+t=1341479 st=settle tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=1357702 gap=16s
+t=1359678 st=window tbl=1/21 lvl=1 wifi=- bt=ok sat=21 lossy=0 rule=settle acts=install:1/21,level:1(link)
+t=1362686 ev=hold st=window acts=-
+t=1397736 ev=hold st=window acts=install:4/14
+t=1526692 st=settle tbl=stock lvl=2 wifi=ok bt=ok sat=3 lossy=0 rule=hold-end acts=remove,level:2(settle)
+t=1529675 st=window tbl=1/21 lvl=1 wifi=- bt=ok sat=1 lossy=0 rule=settle acts=install:1/21,level:1(link)
+t=1571680 ev=hold st=window acts=-
+t=1618670 ev=hold st=window acts=-
+t=1630747 ev=hold st=window acts=-
+t=1639736 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=level:2(busy),remove
+t=1640735 st=settle tbl=stock lvl=2 wifi=- bt=ok sat=1 lossy=0 rule=resume acts=level:2(settle)
+t=1642724 st=window tbl=1/21 lvl=1 wifi=ok bt=ok sat=5 lossy=0 rule=settle acts=install:1/21,level:1(link)
+t=1645717 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=7 lossy=0 rule=suspend acts=level:2(busy),remove
+t=1649767 st=settle tbl=stock lvl=2 wifi=ok bt=ok sat=9 lossy=0 rule=resume acts=level:2(settle)
+t=1651771 st=window tbl=1/21 lvl=1 wifi=ok bt=ok sat=5 lossy=0 rule=settle acts=install:1/21,level:1(link)
+t=1652757 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=5 lossy=0 rule=suspend acts=level:2(busy),remove
+t=1654781 st=settle tbl=stock lvl=2 wifi=- bt=ok sat=1 lossy=0 rule=resume acts=level:2(settle)
+t=1656782 st=window tbl=1/21 lvl=1 wifi=ok bt=ok sat=3 lossy=0 rule=settle acts=install:1/21,level:1(link)
+t=1657777 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=1 lossy=0 rule=suspend acts=level:2(busy),remove
+t=1665797 st=settle tbl=stock lvl=2 wifi=ok bt=ok sat=7 lossy=0 rule=resume acts=level:2(settle)
+t=1667793 st=window tbl=1/21 lvl=1 wifi=ok bt=ok sat=5 lossy=0 rule=settle acts=install:1/21,level:1(link)
+t=1670782 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=5 lossy=0 rule=suspend acts=level:2(busy),remove
+t=1676778 ev=wifi_lost st=suspend acts=-
+t=1678797 ev=wifi_up st=suspend acts=-
+t=1700791 gap=18s
+t=1703785 st=settle tbl=stock lvl=2 wifi=ok bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=1705803 st=window tbl=1/27 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/27,level:1(link)
+t=1706799 st=suspend tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=suspend acts=level:2(busy),remove
+t=1707792 st=settle tbl=stock lvl=2 wifi=- bt=ok sat=0 lossy=0 rule=resume acts=level:2(settle)
+t=1709812 st=window tbl=1/27 lvl=1 wifi=ok bt=ok sat=0 lossy=0 rule=settle acts=install:1/27,level:1(link)
+t=1734788 ev=stop st=idle acts=remove
+t=1747747 ev=start st=settle acts=level:1(-)
+t=1749744 st=stock tbl=stock lvl=1 wifi=- bt=ok sat=3 lossy=0 rule=settle acts=-
+t=1759720 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=5 lossy=0 rule=resume acts=-
+t=1761714 st=stock tbl=stock lvl=1 wifi=ok bt=ok sat=3 lossy=0 rule=settle acts=-
+t=1773744 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=3 lossy=0 rule=resume acts=-
+t=1775760 st=stock tbl=stock lvl=1 wifi=ok bt=ok sat=3 lossy=0 rule=settle acts=-
+t=1779749 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=1 lossy=0 rule=resume acts=-
+t=1781735 st=stock tbl=stock lvl=1 wifi=ok bt=ok sat=1 lossy=0 rule=settle acts=-
+t=1794687 st=settle tbl=stock lvl=1 wifi=ok bt=ok sat=9 lossy=0 rule=resume acts=-
+t=1796693 st=stock tbl=stock lvl=1 wifi=ok bt=ok sat=9 lossy=0 rule=settle acts=-
+t=1799700 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=1802716 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=1803705 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=1806721 ev=plan st=stock acts=-
+t=1806721 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=1807725 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=1808715 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=1812721 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=1815756 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=1819754 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=7 lossy=0 rule=stock-bad* acts=-
+t=1820768 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=7 lossy=0 rule=stock-bad* acts=-
+t=1828756 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=1829753 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=1832767 ev=wifi_lost st=suspend acts=-
+t=1833765 ev=wifi_up st=suspend acts=-
+t=1837749 st=settle tbl=stock lvl=1 wifi=failing bt=ok sat=7 lossy=0 rule=stock-bad* acts=-
+t=1838753 st=settle tbl=stock lvl=1 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=1839751 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=3 lossy=0 rule=settle acts=-
+t=1840755 st=stock tbl=stock lvl=1 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=1841764 ev=plan st=stock acts=level:0(-)
+t=1841764 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=1842772 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=1843758 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=1846777 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=7 lossy=0 rule=stock-bad* acts=-
+t=1849782 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=1859782 st=settle tbl=stock lvl=0 wifi=ok bt=short sat=5 lossy=0 rule=resume acts=-
+t=1861795 st=stock tbl=stock lvl=0 wifi=ok bt=ok sat=7 lossy=0 rule=settle acts=-
+t=2014509 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2015502 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2016488 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2017487 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2018481 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2019486 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2020478 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2021471 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2022456 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2023452 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2024460 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2025452 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2026458 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2027471 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2028482 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2029476 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2031469 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2032460 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2033458 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2034452 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2035445 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2036436 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2037428 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2038442 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2039438 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2042426 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2043413 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2054417 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=2055404 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=2065397 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=1 lossy=0 rule=stock-bad* acts=-
+t=2066411 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=2075375 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=2076379 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=1 lossy=0 rule=stock-bad* acts=-
+t=2077377 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=1 lossy=0 rule=stock-bad* acts=-
+t=2078377 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=1 lossy=0 rule=stock-bad* acts=-
+t=2083387 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=2084399 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=2087397 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=2093360 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2094364 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2098370 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2099374 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2100370 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2101358 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2102357 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2103348 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2104347 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2105349 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2106359 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2107373 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2108366 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2109351 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2110364 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2111366 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2112361 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2113372 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2114382 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2115392 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2117396 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2121401 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2125394 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2126390 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2127377 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2128384 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2129381 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2130378 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2131387 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2132375 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2134373 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2162313 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2167331 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2172372 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2174357 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2175347 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2187306 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2191312 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=6 lossy=0 rule=stock-bad* acts=-
+t=2193304 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=17 lossy=0 rule=stock-bad* acts=-
+t=2194311 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=20 lossy=0 rule=stock-bad* acts=-
+t=2196315 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=38 lossy=0 rule=stock-bad* acts=-
+t=2232297 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=2234297 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=2 lossy=0 rule=stock-bad* acts=-
+t=2237318 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=1 lossy=0 rule=stock-bad* acts=-
+t=2239318 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=3 lossy=0 rule=stock-bad* acts=-
+t=2240324 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=2245302 st=stock tbl=stock lvl=0 wifi=stressed bt=ok sat=9 lossy=0 rule=stock-bad* acts=-
+t=2247321 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=7 lossy=0 rule=stock-bad* acts=-
+t=2248307 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=7 lossy=0 rule=stock-bad* acts=-
+t=2249314 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=6 lossy=0 rule=stock-bad* acts=-
+t=2250320 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=5 lossy=0 rule=stock-bad* acts=-
+t=2251321 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=7 lossy=0 rule=stock-bad* acts=-
+t=2257366 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2264374 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2269373 ev=plan st=stock acts=-
+t=2269373 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2272361 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2278346 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2290314 st=stock tbl=stock lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=stock-bad* acts=-
+t=2293312 ev=stock st=off acts=-
+t=2408322 ev=hold st=off acts=-
+t=2472390 ev=stop st=off acts=-
+t=2501295 ev=start st=off acts=level:2(off)
+t=2597816 gap=14s
+t=2691755 ev=hold st=off acts=-
+t=2713142 gap=7s
+t=2719166 ev=stop st=off acts=-
+t=2723152 ev=start st=off acts=level:1(-)
+t=2816219 ev=stop st=off acts=-
+t=2819226 ev=start st=off acts=level:0(-)
+t=2822192 ev=wifi_lost st=off acts=-
+t=2826221 ev=wifi_up st=off acts=-
+t=2867269 ev=wifi_lost st=off acts=-
+t=2868281 ev=wifi_up st=off acts=-
+t=2924312 ev=stop st=off acts=-
+t=2940359 ev=start st=off acts=level:1(off)
+t=3036181 gap=19s
+t=3065315 gap=17s
+t=3180194 ev=hold st=off acts=-

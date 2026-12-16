@@ -1,0 +1,29 @@
+t=0 ev=cfg st=idle acts=-
+t=0 ev=wifi_up st=idle acts=-
+t=1000 st=idle tbl=stock lvl=0 wifi=- bt=ok sat=0 lossy=0 rule=- acts=-
+t=2000 st=idle tbl=stock lvl=0 wifi=- bt=ok sat=0 lossy=0 rule=- acts=-
+t=3000 st=idle tbl=stock lvl=0 wifi=- bt=ok sat=0 lossy=0 rule=- acts=-
+t=4000 st=idle tbl=stock lvl=0 wifi=- bt=ok sat=0 lossy=0 rule=- acts=-
+t=4500 ev=start st=settle acts=level:1(settle)
+t=5000 st=settle tbl=stock lvl=1 wifi=- bt=ok sat=- lossy=0 rule=- acts=-
+t=6000 st=window tbl=3/13 lvl=0 wifi=- bt=ok sat=- lossy=0 rule=settle acts=install:3/13,level:0(-)
+t=7000 st=window tbl=3/13 lvl=0 wifi=- bt=ok sat=0 lossy=0 rule=- acts=-
+t=8000 st=window tbl=3/13 lvl=0 wifi=- bt=ok sat=0 lossy=0 rule=- acts=-
+t=9000 st=window tbl=3/13 lvl=0 wifi=- bt=ok sat=0 lossy=0 rule=- acts=-
+t=10000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=11000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=12000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=13000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=14000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=15000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=16000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=17000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=18000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=19000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=20000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=21000 st=window tbl=3/13 lvl=0 wifi=ok bt=ok sat=0 lossy=0 rule=- acts=-
+t=22000 st=window tbl=3/13 lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=- acts=-
+t=23000 st=window tbl=3/13 lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=- acts=-
+t=24000 st=window tbl=3/13 lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=- acts=-
+t=25000 st=window tbl=3/13 lvl=0 wifi=failing bt=ok sat=0 lossy=0 rule=- acts=-
+t=26500 ev=stop st=idle acts=remove

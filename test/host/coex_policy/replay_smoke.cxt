@@ -1,0 +1,32 @@
+# Synthetic input of coex_replay (test coex_policy.replay_smoke): a stream
+# with a record of HQ on period 3 settles into the own table, then the pipe
+# underruns in two seconds of five: the decision stays for the stream.
+CXE t=0 ev=cfg mss=1440 wnd=98304 table=1 lead=1
+CXE t=0 ev=wifi_up bi=102400 dtim=2
+CXT t=1000 pk=0 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=0 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=0 sat=0 oct=0 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=2000 pk=0 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=0 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=0 sat=0 oct=0 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=3000 pk=0 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=0 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=0 sat=0 oct=0 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=4000 pk=0 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=0 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=0 sat=0 oct=0 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXE t=4500 ev=start role=0 levels=1 best=0 worst=4 pus=5333,8000,10667,13333,16000 slots=6 rate=48000 src=1977984 rec_c10=2220 rec_exact=1 rec_level=0 rec_mode=1 rec_n=3 rec_rate=48000
+CXT t=5000 pk=187 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=3 sat=0 oct=240000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=6000 pk=374 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=6 sat=0 oct=480000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=7000 pk=561 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=9 sat=0 oct=720000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=8000 pk=748 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=12 sat=0 oct=960000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=9000 pk=935 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=15 sat=0 oct=1200000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=10000 pk=1122 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=18 sat=0 oct=1440000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=11000 pk=1309 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=21 sat=0 oct=1680000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=12000 pk=1496 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=24 sat=0 oct=1920000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=13000 pk=1683 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=27 sat=0 oct=2160000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=14000 pk=1870 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=30 sat=0 oct=2400000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=15000 pk=2057 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=33 sat=0 oct=2640000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=16000 pk=2244 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=36 sat=0 oct=2880000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=17000 pk=2431 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=39 sat=0 oct=3120000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=18000 pk=2618 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=42 sat=0 oct=3360000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=19000 pk=2805 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=45 sat=0 oct=3600000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=20000 pk=2992 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=0 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=48 sat=0 oct=3840000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=21000 pk=3179 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=1 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=51 sat=0 oct=4080000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=22000 pk=3366 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=2 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=54 sat=0 oct=4320000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=23000 pk=3553 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=2 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=57 sat=0 oct=4560000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=24000 pk=3740 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=2 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=60 sat=0 oct=4800000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXT t=25000 pk=3927 sf=0 tq=0 md=0 pmin=180 pnom=200 pu=2 ss=1 sy=1 bu=0 un=0 ls=0 sc=2 sb=24 sr=48000 acl=1 win=63 sat=0 oct=5040000 rep=0 bn=0 bf=0 bfr=0 bus=0 rst=0 lot=0
+CXE t=26500 ev=stop

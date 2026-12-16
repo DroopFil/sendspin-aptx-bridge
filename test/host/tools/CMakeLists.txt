@@ -2,6 +2,9 @@
 #   tools.static_ram        tools/static_ram.py: the static internal RAM of
 #                           an archive from a canned link map, and the
 #                           budget's exit status
+#   tools.coex_replay       tools/coex_replay.py: parsing and conversion of
+#                           canned diag captures, and the summary of one run
+#                           through the host binary coex_replay
 #   tools.wrap_check        tools/wrap_check.py: uses of a wrapped symbol in
 #                           canned disassembly, through the wrapper or not
 #   tools.fragment_check    tools/fragment_check.py: linker fragment entries
@@ -18,6 +21,11 @@ foreach(t static_ram wrap_check fragment_check overlay_check)
              COMMAND Python3::Interpreter -B -m unittest -v test_${t}
              WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endforeach()
+
+add_test(NAME tools.coex_replay
+         COMMAND Python3::Interpreter -B -m unittest -v test_coex_replay
+         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+set_tests_properties(tools.coex_replay PROPERTIES ENVIRONMENT "COEX_REPLAY=$<TARGET_FILE:coex_replay>")
 
 # tools.ocd_*: the build stops on a configuration whose panic handler halts
 # (tools/cmake/board_ocd.cmake), unless a debugger build allows it.

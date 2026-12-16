@@ -1,0 +1,50 @@
+t=1000 ev=cfg st=off acts=-
+t=1000 ev=wifi_up st=off acts=-
+t=5004 ev=start st=off acts=level:1(guard)
+t=84982 ev=hold st=off acts=-
+t=98998 ev=hold st=off acts=-
+t=317041 ev=wifi_lost st=off acts=-
+t=320037 ev=wifi_up st=off acts=-
+t=346034 ev=hold st=off acts=-
+t=387032 ev=stock st=off acts=-
+t=698862 ev=hold st=off acts=-
+t=808854 ev=hold st=off acts=-
+t=828375 gap=15s
+t=876238 ev=plan st=off acts=-
+t=924159 ev=plan st=off acts=-
+t=1068053 ev=plan st=off acts=-
+t=1109144 ev=hold st=off acts=-
+t=1125163 ev=hold st=off acts=-
+t=1135008 gap=9s
+t=1259087 gap=10s
+t=1296078 ev=hold st=off acts=-
+t=1300072 ev=hold st=off acts=-
+t=1357930 ev=plan st=off acts=level:1(-)
+t=1479627 gap=18s
+t=1586545 ev=stop st=off acts=-
+t=1596545 ev=start st=off acts=level:0(-)
+t=1609538 ev=hold st=off acts=-
+t=1707485 ev=hold st=off acts=-
+t=1746450 gap=18s
+t=1847489 ev=plan st=off acts=-
+t=1868475 ev=hold st=off acts=-
+t=1871474 ev=wifi_lost st=off acts=-
+t=1879416 ev=wifi_up st=off acts=-
+t=2039674 ev=stop st=off acts=-
+t=2047680 ev=start st=off acts=level:1(guard)
+t=2138895 gap=5s
+t=2162880 ev=hold st=off acts=-
+t=2315895 ev=stop st=off acts=-
+t=2325918 ev=start st=off acts=level:1(-)
+t=2349953 ev=stock st=off acts=-
+t=2378916 ev=hold st=off acts=-
+t=2446885 ev=plan st=off acts=-
+t=2482843 ev=plan st=off acts=level:0(-)
+t=2675044 gap=14s
+t=2720711 gap=18s
+t=2727724 ev=hold st=off acts=-
+t=2802753 ev=stock st=off acts=-
+t=3034999 gap=13s
+t=3041974 ev=wifi_lost st=off acts=-
+t=3042987 ev=wifi_up st=off acts=-
+t=3087045 ev=stock st=off acts=-
