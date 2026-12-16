@@ -1,0 +1,6 @@
+# Overlay "sprof" (development): the sampling profiler (components/sprof,
+# console command "sprof"), stacked last on the list of the image to be
+# profiled, e.g.
+#   idf.py -B build-prof-wrover -DOVERLAY=sprof build
+# Diagnostic images only; tools/README.md, "Sampling profile".
+CONFIG_SPROF_SAMPLER=y

@@ -1,0 +1,22 @@
+menu "Sampling profiler (diagnostic)"
+
+    config SPROF_SAMPLER
+        bool "Sampling profiler with console command sprof"
+        default n
+        help
+            A hardware timer interrupt on each core (periods 937 us and
+            1061 us, not multiples of the scheduler tick or the packet
+            period) records the interrupted program counter and the running
+            task into a per-core histogram in PSRAM. Console command
+            "sprof start|stop|clear|dump"; tools/sprof.py maps the dump to
+            functions, libraries and memories with the ELF and the linker
+            map and ranks flash code by samples per byte.
+
+            Code that runs with interrupts masked (critical sections,
+            higher-level interrupts) is sampled at the point where it
+            unmasks them; the report shows that share. Costs two general
+            purpose timers, about 256 KB of PSRAM while started, a few
+            hundred bytes of IRAM and some processor time per sample.
+            For diagnostic images only.
+
+endmenu
