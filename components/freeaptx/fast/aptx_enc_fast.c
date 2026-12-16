@@ -37,6 +37,17 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+
+/* Allocator of the table copies (aptx_init); a host test may define its own. */
+#ifndef tables_alloc
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#define tables_alloc(size) heap_caps_malloc((size), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#else
+#define tables_alloc(size) malloc(size)
+#endif
+#endif
 
 #include <freeaptx.h>
 
@@ -461,6 +472,8 @@ struct aptx_tables {
     int tables_size;
     int32_t factor_max;
     int prediction_order;
+    /* Set at run time in the context's copy (aptx_init); NULL in all_tables. */
+    const int16_t *quantization_factors;
 };
 
 static const struct aptx_tables all_tables[2][NB_SUBBANDS] = {
@@ -473,7 +486,8 @@ static const struct aptx_tables all_tables[2][NB_SUBBANDS] = {
             quantize_factor_select_offset_LF,
             ARRAY_SIZE(quantize_intervals_LF),
             0x11FF,
-            24
+            24,
+            NULL
         },
         {
             /* Medium-Low Frequency (5.5-11kHz) */
@@ -483,7 +497,8 @@ static const struct aptx_tables all_tables[2][NB_SUBBANDS] = {
             quantize_factor_select_offset_MLF,
             ARRAY_SIZE(quantize_intervals_MLF),
             0x14FF,
-            12
+            12,
+            NULL
         },
         {
             /* Medium-High Frequency (11-16.5kHz) */
@@ -493,7 +508,8 @@ static const struct aptx_tables all_tables[2][NB_SUBBANDS] = {
             quantize_factor_select_offset_MHF,
             ARRAY_SIZE(quantize_intervals_MHF),
             0x16FF,
-            6
+            6,
+            NULL
         },
         {
             /* High Frequency (16.5-22kHz) */
@@ -503,7 +519,8 @@ static const struct aptx_tables all_tables[2][NB_SUBBANDS] = {
             quantize_factor_select_offset_HF,
             ARRAY_SIZE(quantize_intervals_HF),
             0x15FF,
-            12
+            12,
+            NULL
         },
     },
     {
@@ -515,7 +532,8 @@ static const struct aptx_tables all_tables[2][NB_SUBBANDS] = {
             hd_quantize_factor_select_offset_LF,
             ARRAY_SIZE(hd_quantize_intervals_LF),
             0x11FF,
-            24
+            24,
+            NULL
         },
         {
             /* Medium-Low Frequency (5.5-11kHz) */
@@ -525,7 +543,8 @@ static const struct aptx_tables all_tables[2][NB_SUBBANDS] = {
             hd_quantize_factor_select_offset_MLF,
             ARRAY_SIZE(hd_quantize_intervals_MLF),
             0x14FF,
-            12
+            12,
+            NULL
         },
         {
             /* Medium-High Frequency (11-16.5kHz) */
@@ -535,7 +554,8 @@ static const struct aptx_tables all_tables[2][NB_SUBBANDS] = {
             hd_quantize_factor_select_offset_MHF,
             ARRAY_SIZE(hd_quantize_intervals_MHF),
             0x16FF,
-            6
+            6,
+            NULL
         },
         {
             /* High Frequency (16.5-22kHz) */
@@ -545,7 +565,8 @@ static const struct aptx_tables all_tables[2][NB_SUBBANDS] = {
             hd_quantize_factor_select_offset_HF,
             ARRAY_SIZE(hd_quantize_intervals_HF),
             0x15FF,
-            12
+            12,
+            NULL
         },
     }
 };
@@ -617,11 +638,33 @@ struct channel_state {
     struct prediction_state prediction[NB_SUBBANDS];
 };
 
+/*
+ * The tables the encoder reads on every sample, as the context uses them:
+ * the pointers of all_tables[hd] and of the QMF coefficients and the
+ * quantisation factors, pointing either at copies in internal RAM (made
+ * by aptx_init, freed by aptx_finish) or at the flash tables when the copy
+ * could not be allocated. The sizes and limits are always taken from
+ * all_tables, where they are constants the compiler folds.
+ *
+ * The flash tables go through the flash cache, shared with the encoder's
+ * code and the rest of the firmware; when they collide with the code the
+ * encoder becomes several times slower, depending on where the linker
+ * happened to place them. Static placement in internal RAM avoids that
+ * but costs the RAM in every image and for every codec; the copy costs it
+ * only while an aptX or aptX HD encoder is open, and only for its variant.
+ */
+struct aptx_ctx_tables {
+    struct aptx_tables sub[NB_SUBBANDS];
+    const int32_t (*qmf)[2 * FILTER_TAPS];
+    void *copy;                 /* the block holding the copies, or NULL */
+};
+
 struct aptx_context {
     struct channel_state channels[NB_CHANNELS];
     uint8_t hd;
     uint8_t sync_idx;
     uint8_t encode_remaining;
+    struct aptx_ctx_tables tables;   /* kept by aptx_reset */
 };
 
 /* ---- QMF analysis ------------------------------------------------------------ */
@@ -686,7 +729,7 @@ NO_INLINE void qmf_convolution_pair(const int32_t *sig0, const int32_t *sig1,
     out[1] = qmf_round(lo1, hi1);
 }
 
-FAST_INLINE void qmf_polyphase_analysis(struct qmf_line signal[2], int bank,
+FAST_INLINE void qmf_polyphase_analysis(struct qmf_line signal[2], const int32_t *coeffs,
                                         int32_t sample0, int32_t sample1,
                                         int32_t *low_subband_output,
                                         int32_t *high_subband_output)
@@ -696,7 +739,7 @@ FAST_INLINE void qmf_polyphase_analysis(struct qmf_line signal[2], int bank,
     qmf_push(&signal[0], sample1);
     qmf_push(&signal[1], sample0);
     qmf_convolution_pair(&signal[0].buffer[signal[0].pos], &signal[1].buffer[signal[1].pos],
-                         qmf_coeffs[bank], ab);
+                         coeffs, ab);
     a = ab[0];
     b = ab[1];
 
@@ -707,18 +750,19 @@ FAST_INLINE void qmf_polyphase_analysis(struct qmf_line signal[2], int bank,
 
 FAST_INLINE void qmf_tree_analysis(struct channel_state *channel,
                                    const int32_t samples[4],
-                                   int32_t subband_samples[NB_SUBBANDS])
+                                   int32_t subband_samples[NB_SUBBANDS],
+                                   const int32_t (*qmf)[2 * FILTER_TAPS])
 {
     int32_t intermediate[4];
 
-    qmf_polyphase_analysis(channel->outer, QMF_OUTER,
+    qmf_polyphase_analysis(channel->outer, qmf[QMF_OUTER],
                            samples[0], samples[1], &intermediate[0], &intermediate[2]);
-    qmf_polyphase_analysis(channel->outer, QMF_OUTER,
+    qmf_polyphase_analysis(channel->outer, qmf[QMF_OUTER],
                            samples[2], samples[3], &intermediate[1], &intermediate[3]);
 
-    qmf_polyphase_analysis(channel->inner[0], QMF_INNER,
+    qmf_polyphase_analysis(channel->inner[0], qmf[QMF_INNER],
                            intermediate[0], intermediate[1], &subband_samples[0], &subband_samples[1]);
-    qmf_polyphase_analysis(channel->inner[1], QMF_INNER,
+    qmf_polyphase_analysis(channel->inner[1], qmf[QMF_INNER],
                            intermediate[2], intermediate[3], &subband_samples[2], &subband_samples[3]);
 }
 
@@ -840,23 +884,38 @@ FAST_INLINE void quantize_difference(struct quantize_state *quantize,
     quantize->quantized_sample_parity_change = parity_change    ^ inv;
 }
 
-FAST_INLINE void encode_channel(struct channel_state *channel, const int32_t samples[4], int hd)
+/* all_tables[hd][subband] with the context's table pointers: constants stay constants. */
+FAST_INLINE struct aptx_tables subband_tables(const struct aptx_ctx_tables *ct, int hd, unsigned subband)
+{
+    struct aptx_tables t = all_tables[hd][subband];
+
+    t.quantize_intervals = ct->sub[subband].quantize_intervals;
+    t.invert_quantize_dither_factors = ct->sub[subband].invert_quantize_dither_factors;
+    t.quantize_dither_factors = ct->sub[subband].quantize_dither_factors;
+    t.quantize_factor_select_offset = ct->sub[subband].quantize_factor_select_offset;
+    t.quantization_factors = ct->sub[subband].quantization_factors;
+    return t;
+}
+
+FAST_INLINE void encode_channel(struct channel_state *channel, const int32_t samples[4], int hd,
+                                const struct aptx_ctx_tables *ct)
 {
     int32_t subband_samples[NB_SUBBANDS];
     unsigned subband;
     PROFILE_START();
 
-    qmf_tree_analysis(channel, samples, subband_samples);
+    qmf_tree_analysis(channel, samples, subband_samples, ct->qmf);
     PROFILE_MARK(APTX_FAST_PROFILE_QMF);
     generate_dither(channel);
 
     UNROLL_ALL
     for (subband = 0; subband < NB_SUBBANDS; subband++) {
         const int32_t diff = clip24(subband_samples[subband] - channel->prediction[subband].predicted_sample);
+        const struct aptx_tables t = subband_tables(ct, hd, subband);
         quantize_difference(&channel->quantize[subband], diff,
                             channel->dither[subband],
                             channel->invert_quantize[subband].quantization_factor,
-                            &all_tables[hd][subband]);
+                            &t);
     }
     PROFILE_MARK(APTX_FAST_PROFILE_QUANTIZE);
 }
@@ -893,7 +952,7 @@ FAST_INLINE void invert_quantization(struct invert_quantize_state *invert_quanti
     /* update quantization factor */
     idx = (invert_quantize->factor_select & 0xFF) >> 3;
     shift = (tables->factor_max - invert_quantize->factor_select) >> 8;
-    invert_quantize->quantization_factor = (quantization_factors[idx] << 11) >> shift;
+    invert_quantize->quantization_factor = (tables->quantization_factors[idx] << 11) >> shift;
 }
 
 /*
@@ -1024,14 +1083,15 @@ FAST_INLINE void process_subband(struct invert_quantize_state *invert_quantize,
 }
 
 /* The prediction order is a per-subband constant; passing it as such lets the tap loop unroll. */
-FAST_INLINE void invert_quantize_and_prediction(struct channel_state *channel, int hd)
+FAST_INLINE void invert_quantize_and_prediction(struct channel_state *channel, int hd,
+                                                const struct aptx_ctx_tables *ct)
 {
     static const int order[NB_SUBBANDS] = { 24, 12, 6, 12 };
     unsigned subband;
 
     UNROLL_ALL
     for (subband = 0; subband < NB_SUBBANDS; subband++) {
-        struct aptx_tables t = all_tables[hd][subband];
+        struct aptx_tables t = subband_tables(ct, hd, subband);
         t.prediction_order = order[subband];
         process_subband(&channel->invert_quantize[subband],
                         &channel->prediction[subband],
@@ -1105,13 +1165,13 @@ FAST_INLINE void encode_samples(struct aptx_context *ctx, int32_t samples[NB_CHA
     unsigned channel;
 
     for (channel = 0; channel < NB_CHANNELS; channel++)
-        encode_channel(&ctx->channels[channel], samples[channel], hd);
+        encode_channel(&ctx->channels[channel], samples[channel], hd, &ctx->tables);
 
     insert_sync(ctx->channels, &ctx->sync_idx);
 
     for (channel = 0; channel < NB_CHANNELS; channel++) {
         PROFILE_START();
-        invert_quantize_and_prediction(&ctx->channels[channel], hd);
+        invert_quantize_and_prediction(&ctx->channels[channel], hd, &ctx->tables);
         PROFILE_MARK(APTX_FAST_PROFILE_PREDICTION);
         if (hd) {
             const uint32_t codeword = pack_codeword_hd(&ctx->channels[channel]);
@@ -1151,6 +1211,77 @@ const int aptx_major = FREEAPTX_MAJOR;
 const int aptx_minor = FREEAPTX_MINOR;
 const int aptx_patch = FREEAPTX_PATCH;
 
+/* The four per-subband arrays of each variant, with their sizes, for the copy. */
+struct table_src {
+    const void *src;
+    size_t bytes;
+};
+#define SUBBAND_SRC(pre, band) {                                                                       \
+        { pre##quantize_intervals_##band, sizeof(pre##quantize_intervals_##band) },                    \
+        { pre##invert_quantize_dither_factors_##band, sizeof(pre##invert_quantize_dither_factors_##band) }, \
+        { pre##quantize_dither_factors_##band, sizeof(pre##quantize_dither_factors_##band) },          \
+        { pre##quantize_factor_select_offset_##band, sizeof(pre##quantize_factor_select_offset_##band) } }
+static const struct table_src table_srcs[2][NB_SUBBANDS][4] = {
+    { SUBBAND_SRC(, LF), SUBBAND_SRC(, MLF), SUBBAND_SRC(, MHF), SUBBAND_SRC(, HF) },
+    { SUBBAND_SRC(hd_, LF), SUBBAND_SRC(hd_, MLF), SUBBAND_SRC(hd_, MHF), SUBBAND_SRC(hd_, HF) },
+};
+#undef SUBBAND_SRC
+
+/* Bytes taken by one array in the copy block: rounded up to keep 32-bit alignment. */
+static size_t padded(size_t bytes)
+{
+    return (bytes + 3) & ~(size_t)3;
+}
+
+/*
+ * Point the context at internal copies of its variant's tables, or at the
+ * flash tables when the block cannot be allocated. The values are the
+ * same either way.
+ */
+static void tables_setup(struct aptx_ctx_tables *ct, int hd)
+{
+    size_t size = sizeof(qmf_coeffs) + padded(sizeof(quantization_factors));
+    unsigned subband, k;
+    uint8_t *p;
+
+    for (subband = 0; subband < NB_SUBBANDS; subband++)
+        for (k = 0; k < 4; k++)
+            size += padded(table_srcs[hd][subband][k].bytes);
+
+    ct->copy = tables_alloc(size);
+    if (ct->copy == NULL) {
+        for (subband = 0; subband < NB_SUBBANDS; subband++) {
+            ct->sub[subband] = all_tables[hd][subband];
+            ct->sub[subband].quantization_factors = quantization_factors;
+        }
+        ct->qmf = qmf_coeffs;
+        return;
+    }
+
+    p = (uint8_t *)ct->copy;
+    memcpy(p, qmf_coeffs, sizeof(qmf_coeffs));
+    ct->qmf = (const int32_t (*)[2 * FILTER_TAPS])p;
+    p += sizeof(qmf_coeffs);
+    memcpy(p, quantization_factors, sizeof(quantization_factors));
+    const int16_t *qf = (const int16_t *)p;
+    p += padded(sizeof(quantization_factors));
+
+    for (subband = 0; subband < NB_SUBBANDS; subband++) {
+        const void *arr[4];
+        for (k = 0; k < 4; k++) {
+            memcpy(p, table_srcs[hd][subband][k].src, table_srcs[hd][subband][k].bytes);
+            arr[k] = p;
+            p += padded(table_srcs[hd][subband][k].bytes);
+        }
+        ct->sub[subband] = all_tables[hd][subband];
+        ct->sub[subband].quantize_intervals = (const int32_t *)arr[0];
+        ct->sub[subband].invert_quantize_dither_factors = (const int32_t *)arr[1];
+        ct->sub[subband].quantize_dither_factors = (const int32_t *)arr[2];
+        ct->sub[subband].quantize_factor_select_offset = (const int16_t *)arr[3];
+        ct->sub[subband].quantization_factors = qf;
+    }
+}
+
 struct aptx_context *aptx_init(int hd)
 {
     struct aptx_context *ctx = (struct aptx_context *)malloc(sizeof(*ctx));
@@ -1158,19 +1289,27 @@ struct aptx_context *aptx_init(int hd)
     if (!ctx)
         return NULL;
     ctx->hd = hd ? 1 : 0;
+    tables_setup(&ctx->tables, ctx->hd);
     aptx_reset(ctx);
     return ctx;
+}
+
+int aptx_fast_tables_internal(const struct aptx_context *ctx)
+{
+    return ctx != NULL && ctx->tables.copy != NULL;
 }
 
 void aptx_reset(struct aptx_context *ctx)
 {
     const uint8_t hd = ctx->hd;
+    const struct aptx_ctx_tables tables = ctx->tables;
     unsigned i, chan, subband;
 
     for (i = 0; i < sizeof(*ctx); i++)
         ((unsigned char *)ctx)[i] = 0;
 
     ctx->hd = hd;
+    ctx->tables = tables;
     ctx->encode_remaining = (LATENCY_SAMPLES + 3) / 4;
 
     for (chan = 0; chan < NB_CHANNELS; chan++) {
@@ -1183,6 +1322,8 @@ void aptx_reset(struct aptx_context *ctx)
 
 void aptx_finish(struct aptx_context *ctx)
 {
+    if (ctx)
+        free(ctx->tables.copy);
     free(ctx);
 }
 

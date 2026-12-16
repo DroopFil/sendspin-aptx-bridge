@@ -41,6 +41,8 @@ FAST_INLINE void process_const(struct invert_quantize_state *i, struct predictio
     static const int order[NB_SUBBANDS] = { 24, 12, 6, 12 };
     struct aptx_tables t = all_tables[hd][subband];
     t.prediction_order = order[subband];
+    /* Filled in from the context in the encoder; NULL in all_tables. */
+    t.quantization_factors = quantization_factors;
     process_subband(i, p, qs, dither, &t);
 }
 

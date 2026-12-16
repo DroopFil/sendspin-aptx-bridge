@@ -95,8 +95,7 @@ CONFIG_FREEAPTX_ENCODER_UPSTREAM=y
 
 A CMake cache variable overrides Kconfig: `idf.py -DFREEAPTX_ENCODER=upstream
 build` (or `=fast`). With the upstream choice the component is exactly the
-vendored library plus the staging wrapper, as before the fast encoder
-existed.
+vendored library plus the staging wrapper.
 
 ## Build
 
@@ -145,18 +144,23 @@ out of the image:
 
 ### RAM
 
-`aptx_init(hd)` does one `malloc(sizeof(struct aptx_context))`; nothing else
-is allocated. The size is the same for aptX and aptX HD:
+Upstream library: `aptx_init(hd)` does one
+`malloc(sizeof(struct aptx_context))`; nothing else is allocated. The size
+is the same for aptX and aptX HD: 4404 bytes on 32-bit targets (ESP32
+Xtensa, RISC-V32), 4416 on 64-bit hosts (two `size_t` fields are wider).
+Each channel is 2192 bytes: QMF delay lines 6 x 132, predictor state
+4 x 320, quantiser and inverse quantiser state 2 x 48, dither 24.
 
-- 4404 bytes on 32-bit targets (ESP32 Xtensa, RISC-V32); computed from the
-  struct layout and confirmed by compiling the source for 32-bit targets.
-  Each channel is 2192 bytes: QMF delay lines 6 x 132, predictor state
-  4 x 320, quantiser and inverse quantiser state 2 x 48, dither 24.
-- 4416 bytes on 64-bit hosts (two `size_t` fields are wider).
-- With the fast encoder the context has no decoder fields: 4388 bytes on
-  32-bit targets, the per-channel state being the same as above.
+Fast encoder: the context has no decoder fields but holds the pointers to
+the tables it reads, 4524 bytes on the ESP32. `aptx_init(hd)` also copies
+the tables the encoder reads on every codeword (QMF coefficients,
+quantisation factors and the four per-subband tables of its variant) into
+one block of internal RAM: 1476 bytes for aptX, 4736 for aptX HD. Reading
+them from flash would go through the cache the radio shares. If that block
+cannot be allocated the context points at the flash tables; the values are
+the same. `aptx_finish()` frees both.
 
-On ESP-IDF, `malloc` takes this from internal DRAM. `aptx_reset()` clears
+On ESP-IDF, `malloc` takes the context from internal DRAM. `aptx_reset()` clears
 the context and must be called (or a new context made) for every new
 stream. With the upstream library `aptx16_encode()` uses a
 `APTX16_CHUNK_FRAMES * 6` byte stack buffer (192 bytes by default); together with the library's call chain the
@@ -185,9 +189,9 @@ at `-O2`):
   - `aptx_pack_codeword` / `aptxhd_pack_codeword`
 
 The tables read in that loop (`quantize_*`, `invert_quantize_*`,
-`quantization_factors`, `aptx_qmf_*_coeffs`, `all_tables`) are candidates
-for DRAM placement if flash cache misses turn out to matter. No IRAM or DRAM
-attributes are applied now, so the upstream file stays unmodified.
+`quantization_factors`, `aptx_qmf_*_coeffs`, `all_tables`) stay in flash
+with the upstream library, which is compiled unmodified; the fast encoder
+reads internal copies of them (see RAM).
 
 ## 16-bit input: aptx16
 

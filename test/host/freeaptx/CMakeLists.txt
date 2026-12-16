@@ -15,6 +15,10 @@ set(LIBFREEAPTX_UPSTREAM_COMMIT "476e2d56b0374c643c50bc37ab5cfee3012e2144")
 FetchContent_Declare(libfreeaptx_upstream
     GIT_REPOSITORY "${LIBFREEAPTX_UPSTREAM_URL}"
     GIT_TAG        "${LIBFREEAPTX_UPSTREAM_COMMIT}"
+    # Check out the files as committed: a git set up to convert line endings
+    # (in its configuration or its attributes file) would make the byte
+    # comparison with the vendored copy fail.
+    GIT_CONFIG     core.autocrlf=false core.eol=lf core.attributesFile=/dev/null
     # Upstream has no CMakeLists.txt; only populate the sources.
     SOURCE_SUBDIR  "no-cmake-project-here")
 FetchContent_MakeAvailable(libfreeaptx_upstream)
@@ -190,6 +194,13 @@ foreach(variant aptx aptxhd)
 endforeach()
 
 add_test(NAME freeaptx.fast_stages_match_upstream COMMAND aptx_fast_unit 2000000)
+
+# The fast encoder's table copies against its flash tables.
+add_executable(aptx_fast_tables aptx_fast_tables.c)
+target_include_directories(aptx_fast_tables PRIVATE
+    "${FREEAPTX_DIR}/fast" "${FREEAPTX_DIR}/libfreeaptx")
+target_compile_options(aptx_fast_tables PRIVATE ${HOST_COMPONENT_WARNINGS} -O2 -Wno-unused-function)
+add_test(NAME freeaptx.fast_tables COMMAND aptx_fast_tables)
 
 # An encoder-only program linked with --gc-sections contains no decoder
 # (unmodified library; the fast encoder has no decoder at all).

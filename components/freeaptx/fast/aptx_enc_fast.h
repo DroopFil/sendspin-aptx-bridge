@@ -39,6 +39,13 @@ size_t aptx_fast_encode24(struct aptx_context *ctx, const int32_t *pcm, size_t f
                           uint8_t *out, size_t out_cap);
 
 /*
+ * Whether the encoder reads its tables from internal RAM copies made at
+ * aptx_init() (nonzero) or from flash because the copy could not be
+ * allocated (0). The output is the same either way.
+ */
+int aptx_fast_tables_internal(const struct aptx_context *ctx);
+
+/*
  * Benchmark builds only (APTX_FAST_PROFILE defined, Xtensa): CPU cycles
  * spent per stage since start, summed over both channels.
  */
