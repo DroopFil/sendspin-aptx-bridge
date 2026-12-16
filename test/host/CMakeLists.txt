@@ -102,6 +102,29 @@ target_sources(codec_host PRIVATE "${FIRMWARE_COMPONENTS_DIR}/codec/codec_ldac.c
 target_link_libraries(codec_host PUBLIC ldac_host)
 target_compile_definitions(codec_host PUBLIC CONFIG_CODEC_APTX_HD=1 CONFIG_CODEC_LDAC=1)
 target_compile_definitions(codec_host_noldac PUBLIC CONFIG_CODEC_APTX_HD=1)
+# codec_host_aac: with aptX HD, LDAC and AAC (CODEC_AAC=y, as the product
+# builds it): the AAC back end on the wrapper as the firmware builds
+# it (faac_host, defined in the faac group), and AAC's work block, which
+# only an image with AAC has.
+add_library(codec_host_aac STATIC
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_aptx.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_sbc.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_vendor.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_select.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_offer.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_area.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_ldac_rate.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_ldac.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_aac.c"
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_aac_rate.c")
+target_include_directories(codec_host_aac PUBLIC
+    "${FIRMWARE_COMPONENTS_DIR}/codec/include"
+    "${FIRMWARE_COMPONENTS_DIR}/codec"
+    "${CMAKE_CURRENT_SOURCE_DIR}/codec/shim")
+target_link_libraries(codec_host_aac PUBLIC freeaptx_host ldac_host faac_host)
+target_compile_options(codec_host_aac PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(codec_host_aac PUBLIC CONFIG_CODEC_APTX_HD=1 CONFIG_CODEC_LDAC=1 CONFIG_CODEC_AAC=1)
 
 # components/audio_pipe with its POSIX platform layer.
 find_package(Threads REQUIRED)

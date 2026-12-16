@@ -6,7 +6,7 @@ set(CODEC_TEST_WARNINGS -Wall -Wextra -Werror)
 set(FREEAPTX_DATA_DIR "${CMAKE_BINARY_DIR}/freeaptx/data")
 
 # The SBC library stub, once per codec_host configuration.
-foreach(cfg "" "_noldac" "_nohd")
+foreach(cfg "" "_noldac" "_nohd" "_aac")
     add_library(sbc_lib_stub${cfg} STATIC sbc_lib_stub.c)
     target_link_libraries(sbc_lib_stub${cfg} PUBLIC codec_host${cfg})
     target_compile_options(sbc_lib_stub${cfg} PRIVATE ${CODEC_TEST_WARNINGS})
@@ -149,3 +149,79 @@ add_executable(test_codec_ldac_hires_policy test_codec_ldac_hires_policy.c)
 target_link_libraries(test_codec_ldac_hires_policy PRIVATE codec_host sbc_lib_stub coex_policy_host)
 target_compile_options(test_codec_ldac_hires_policy PRIVATE ${CODEC_TEST_WARNINGS})
 add_test(NAME codec.ldac_hires_policy COMMAND test_codec_ldac_hires_policy)
+
+# AAC: the bit rate rule and packet
+# arithmetic (codec_aac_rate.c, compiled into the firmware with
+# CONFIG_CODEC_AAC only), and the LATM header against hand-built vectors,
+# the reference writer and the pinned stack's writer.
+add_executable(test_codec_aac_rate test_codec_aac_rate.c "${FIRMWARE_COMPONENTS_DIR}/codec/codec_aac_rate.c")
+target_include_directories(test_codec_aac_rate PRIVATE
+    "${FIRMWARE_COMPONENTS_DIR}/codec/include" "${CMAKE_CURRENT_SOURCE_DIR}/shim")
+target_compile_options(test_codec_aac_rate PRIVATE -Wall -Wextra -Werror)
+add_test(NAME codec.aac_bitrate_rule COMMAND test_codec_aac_rate rule)
+add_test(NAME codec.aac_plan COMMAND test_codec_aac_rate plan)
+
+add_executable(test_codec_aac_latm test_codec_aac_latm.c aac_latm_ref.c
+    "${FIRMWARE_COMPONENTS_DIR}/codec/codec_aac_rate.c")
+target_include_directories(test_codec_aac_latm PRIVATE
+    "${FIRMWARE_COMPONENTS_DIR}/codec/include" "${CMAKE_CURRENT_SOURCE_DIR}/shim" "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(test_codec_aac_latm PRIVATE -Wall -Wextra -Werror)
+# The pinned stack's LATM writer, compiled from ESP-IDF when IDF_PATH is set
+# (shim_bt supplies the Bluedroid base types it needs; nothing else).
+set(AAC_IDF_LATM "$ENV{IDF_PATH}/components/bt/host/bluedroid/btc/profile/std/a2dp")
+if(DEFINED ENV{IDF_PATH} AND EXISTS "${AAC_IDF_LATM}/btc_a2dp_latm_raw.c")
+    target_sources(test_codec_aac_latm PRIVATE "${AAC_IDF_LATM}/btc_a2dp_latm_raw.c")
+    target_include_directories(test_codec_aac_latm PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/shim_bt" "${AAC_IDF_LATM}/include"
+        "$ENV{IDF_PATH}/components/bt/host/bluedroid/stack/include")
+    target_compile_definitions(test_codec_aac_latm PRIVATE AAC_LATM_STACK=1
+        TRUE=1 FALSE=0 A2D_INCLUDED=1 BTC_AV_CODEC_AAC_INCLUDED=1 BTC_AV_SRC_INCLUDED=1 BTC_AV_SINK_INCLUDED=0)
+    set_source_files_properties("${AAC_IDF_LATM}/btc_a2dp_latm_raw.c" PROPERTIES COMPILE_OPTIONS "-w")
+else()
+    host_test_left_out("codec.aac_latm_stack" "IDF_PATH not set or not an ESP-IDF tree")
+endif()
+add_test(NAME codec.aac_latm_vectors COMMAND test_codec_aac_latm vectors)
+add_test(NAME codec.aac_latm_stack COMMAND test_codec_aac_latm stack)
+set_tests_properties(codec.aac_latm_stack PROPERTIES SKIP_REGULAR_EXPRESSION "IDF_PATH not set at configure time: skipped")
+add_test(NAME codec.aac_alloc_exact COMMAND test_codec_aac_latm alloc)
+
+# The AAC back end and the codec layer with AAC built in (codec_host_aac).
+add_executable(test_codec_aac test_codec_aac.c)
+target_link_libraries(test_codec_aac PRIVATE codec_host_aac sbc_lib_stub_aac m)
+# faac_port_pool.h: the host's switch that fails requests for internal RAM.
+target_include_directories(test_codec_aac PRIVATE "${FIRMWARE_COMPONENTS_DIR}/faac/port")
+target_compile_options(test_codec_aac PRIVATE ${CODEC_TEST_WARNINGS})
+foreach(part caps open peer stream area select offer)
+    add_test(NAME codec.aac_${part} COMMAND test_codec_aac ${part})
+endforeach()
+# The codec tests of the other back ends against the build with AAC, and
+# the LDAC streams through the back end in that build (LDAC keeps its own
+# block; the AAC work block stays AAC's).
+foreach(t vendor plan select ldac_vendor)
+    add_executable(test_codec_${t}_aac test_codec_${t}.c)
+    target_link_libraries(test_codec_${t}_aac PRIVATE codec_host_aac sbc_lib_stub_aac)
+    target_compile_options(test_codec_${t}_aac PRIVATE ${CODEC_TEST_WARNINGS})
+endforeach()
+add_test(NAME codec.vendor_ops_aac COMMAND test_codec_vendor_aac)
+add_test(NAME codec.packet_plan_aac COMMAND test_codec_plan_aac)
+add_test(NAME codec.vendor_ops_ldac_aac COMMAND test_codec_ldac_vendor_aac)
+foreach(part pref_ranking select_endpoints switch_cfg probe caps_record rate_usable)
+    add_test(NAME codec.${part}_aac COMMAND test_codec_select_aac ${part})
+endforeach()
+add_executable(test_codec_ldac_stream_aac test_codec_ldac_stream.c)
+target_link_libraries(test_codec_ldac_stream_aac PRIVATE codec_host_aac sbc_lib_stub_aac)
+target_compile_options(test_codec_ldac_stream_aac PRIVATE ${CODEC_TEST_WARNINGS})
+foreach(rate 44100 48000 88200 96000)
+    foreach(level hq sq mq)
+        set(tname codec.ldac_stream_with_aac.${rate}.${level}.24)
+        add_test(NAME ${tname}
+            COMMAND test_codec_ldac_stream_aac --rate ${rate} --fmt s24 --level ${level}
+                    "${LDAC_DATA_DIR}/int_${rate}.s24le" "${LDAC_DATA_DIR}/ref_int_${rate}_${level}_24.ldac" 661 996)
+        set_tests_properties(${tname} PROPERTIES FIXTURES_REQUIRED "ldac_sig_${rate};ldac_ref_int_${rate}_${level}_24")
+    endforeach()
+    add_test(NAME codec.ldac_stream_walk_with_aac.${rate}.24
+        COMMAND test_codec_ldac_stream_aac --rate ${rate} --fmt s24 --level hq --walk
+                "${LDAC_DATA_DIR}/int_${rate}.s24le" "${LDAC_DATA_DIR}/walk_${rate}_24.ldac" 661 996)
+    set_tests_properties(codec.ldac_stream_walk_with_aac.${rate}.24 PROPERTIES
+        FIXTURES_REQUIRED "ldac_sig_${rate};ldac_walk_${rate}_24")
+endforeach()

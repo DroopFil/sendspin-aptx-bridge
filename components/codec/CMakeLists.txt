@@ -24,6 +24,9 @@ set(codec_priv_requires freeaptx esp_audio_codec ldac faac)
 if(CONFIG_CODEC_LDAC)
     list(APPEND codec_srcs "codec_ldac.c")
 endif()
+if(CONFIG_CODEC_AAC)
+    list(APPEND codec_srcs "codec_aac_rate.c" "codec_aac.c" "codec_area.c")
+endif()
 
 idf_component_register(
     SRCS

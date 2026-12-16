@@ -24,4 +24,38 @@ menu "A2DP source codecs (codec)"
             components/ldac/libldac ties the use of LDAC in products to its
             certification process.
 
+    config CODEC_AAC
+        bool "AAC (FAAC encoder)"
+        depends on BT_A2DP_CODEC_AAC_ENABLED
+        default y
+        help
+            Build the AAC LC encoder (components/faac: FAAC, fetched at
+            build time at a pinned commit and patched, LGPL-2.1 or later,
+            with the project's wrapper aac_enc) and the AAC parts of the
+            codec component, so that AAC is offered to sinks that list it.
+            Needs the stack's AAC endpoint (BT_A2DP_CODEC_AAC_ENABLED).
+            Off: nothing of FAAC is fetched, compiled or linked.
+
+    config CODEC_AAC_INTERNAL_FLOOR
+        int "AAC: free internal heap left to the radio (octets)"
+        depends on CODEC_AAC
+        default 24576
+        help
+            The AAC encoder keeps part of its working state in internal
+            RAM only if, with the helper task's stack and that block
+            taken, at least this much internal heap is still free;
+            otherwise all of it goes to external RAM (slower). Wi-Fi and
+            Bluetooth allocate internal RAM while a stream runs and some
+            of their paths do not survive a failed allocation. The
+            default keeps the stream's low point near that of an LDAC
+            stream at its top level.
+
+    config CODEC_AAC_INTERNAL_BLOCK_FLOOR
+        int "AAC: largest free internal block left to the radio (octets)"
+        depends on CODEC_AAC
+        default 8192
+        help
+            As CODEC_AAC_INTERNAL_FLOOR, for the largest free block of
+            internal RAM after the encoder's block is taken.
+
 endmenu
