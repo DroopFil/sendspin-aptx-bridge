@@ -56,19 +56,3 @@ void mem_report_log(const char *stage)
              (unsigned)heap_caps_get_free_size(caps), (unsigned)heap_caps_get_minimum_free_size(caps),
              (unsigned)heap_caps_get_largest_free_block(caps), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
-
-static void report_task(void *arg)
-{
-    const TickType_t period = pdMS_TO_TICKS((uint32_t)(uintptr_t)arg);
-    TickType_t last = xTaskGetTickCount();
-    for (;;) {
-        vTaskDelayUntil(&last, period);
-        mem_report_log("run");
-    }
-}
-
-void mem_report_start(uint32_t period_ms)
-{
-    xTaskCreatePinnedToCore(report_task, "mem_report", 3072, (void *)(uintptr_t)period_ms,
-                            tskIDLE_PRIORITY + 1, NULL, 0);
-}

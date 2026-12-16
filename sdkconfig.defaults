@@ -1,6 +1,13 @@
 # Firmware configuration for an ESP32 with PSRAM (ESP32-WROVER class
 # modules). Boards without PSRAM are not supported: the Sendspin client does
 # not fit next to Wi-Fi and Bluetooth Classic in internal RAM.
+# This file with the components' Kconfig defaults is the product: every
+# codec (SBC, aptX, aptX HD, LDAC, AAC), the coexistence policy, update
+# support, the status page and the set-up access point, for a module with
+# a revision 3 chip and no board-specific parts. The product variants are
+# overlays (tools/README.md): "lilygo" for that board, "rev1" for chips
+# older than revision 3. The recovery image and the benchmark apply their
+# own settings on top (sdkconfig.defaults.project in their directories).
 # Defaults only seed a new sdkconfig, which is kept in the build directory:
 # after changing this file, delete the build directory (or run
 # "idf.py -B <build-dir> fullclean") so the change takes effect.
@@ -67,6 +74,26 @@ CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64=y
 CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y
+# The timer service task, the esp_timer task, the default event loop's task
+# and lwIP's network task run short callbacks and protocol steps; their
+# stacks are internal RAM held for the whole run, so they are sized to their
+# measured use (including the C library's per-task share, which ESP-IDF adds
+# on top of these figures) with a margin instead of the defaults. Their
+# high-water marks are in the STACKS line.
+CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=1536
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2048
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=2048
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2560
+
+# The ring buffer's interrupt-context functions in flash instead of IRAM.
+# No ring buffer is used from an interrupt that runs with the flash cache
+# disabled: the log ring is written and read by tasks only (lines from
+# interrupt context bypass it), the UART driver's interrupt (serial console,
+# modem probe) is not placed in IRAM (CONFIG_UART_ISR_IN_IRAM, which ESP-IDF
+# does not allow together with this option), and no other enabled driver
+# keeps a ring buffer. IRAM beyond its regular region comes out of the
+# internal heap, so the code moved to flash is heap gained.
+CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y
 
 # esp_timer callbacks may be dispatched from the timer interrupt. The stream
 # task's deadline timer uses it: dispatched by the esp_timer task (core 0,

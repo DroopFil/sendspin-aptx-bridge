@@ -1,42 +1,46 @@
-# Application, chosen at configure time (default: bridge):
-#   idf.py -B build-wrover build                 Sendspin to Bluetooth bridge
-#   idf.py -B build-wrover -DAPP=poc build       A2DP proof of concept (test signal)
-# APP is a cache variable: it stays until set again in the same build
-# directory. ESP-IDF collects component requirements before it reads the
-# cache, so both applications declare the same requirements; only the
-# sources differ.
-if(NOT APP)
-    set(APP bridge)
-endif()
-if(APP STREQUAL "bridge")
-    set(app_srcs "app/app_main_bridge.c" "app/app_log.c" "mem_report.c")
-elseif(APP STREQUAL "poc")
-    set(app_srcs "main.c" "boot_wifi.c" "mem_report.c" "poc_gen.c" "poc_logtap.c")
-else()
-    message(FATAL_ERROR "APP='${APP}' is not one of: bridge poc")
-endif()
+# The Sendspin to Bluetooth bridge.
+#
+# coex_policy is required so that its Kconfig options exist in every build
+# (the build includes only what main requires): with
+# CONFIG_BRIDGE_COEX_POLICY off it compiles nothing and links no wrapper.
+# netcon likewise: without CONFIG_NETCON it compiles nothing.
+# app_coex.c compiles to nothing without CONFIG_BRIDGE_COEX_POLICY,
+# app_web.c without CONFIG_BRIDGE_WEB_UI.
+set(app_srcs "app/app_main_bridge.c" "app/app_offer.c" "app/app_stats.c" "app/app_web.c"
+    "app/app_console.c" "app/app_log.c" "app/app_coex.c" "app/app_layout.c" "mem_report.c")
 
 idf_component_register(
     SRCS
         ${app_srcs}
     INCLUDE_DIRS "."
     PRIV_REQUIRES
+        board_modem
         bt_source
         bt
         codec
+        ldac
         esp_coex
         audio_pipe
         config
         sendspin_player
         speaker_ctl
+        sprof
+        heap_low
+        panic_note
         nvs_flash
+        ota
         esp_wifi
         esp_netif
         esp_event
         esp_timer
         esp_psram
+        esp_partition
+        esp_app_format
         esp_driver_uart
         esp_ringbuf
+        fastaead
         freertos
         log
-        spi_flash)
+        spi_flash
+        web_ui
+        faac)

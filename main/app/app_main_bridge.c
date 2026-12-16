@@ -1,61 +1,25 @@
 /*
  * Bridge application: a Sendspin player on Wi-Fi (Music Assistant) that plays
- * through a Bluetooth speaker (A2DP, aptX HD or aptX preferred, SBC as fallback).
+ * through a Bluetooth speaker over A2DP with LDAC, aptX HD, aptX, AAC or SBC,
+ * chosen by the codec preference (auto ranks LDAC first, SBC last).
  *
- * Start-up order: NVS, default event loop, settings, Wi-Fi station, serial
- * console, PCM pipe, Bluetooth source, Sendspin player, statistics task.
+ * Start-up order: NVS, default event loop, settings, update side, Wi-Fi
+ * station and set-up access point, serial console, PCM pipe, Bluetooth
+ * source, status page, Sendspin player, application task.
  *
  * The application task (core 0, low priority) owns the glue between the
  * settings and bt_source (speaker and codec changes apply at once; an
  * address found by searching for the speaker's name is stored), owns the
- * PCM pipe and its format, and prints the statistics lines.
+ * PCM pipe and its format, runs the status page's setting changes and
+ * prints the statistics lines.
  *
- * Audio format: the pipe runs at the "rate" setting and, with "bits" 24,
- * carries 24-bit samples as long as the codec can use them: when the codec
- * preference excludes aptX HD, or the speaker link negotiated another codec,
- * the pipe is 16-bit and Sendspin is asked for 16 bits, which saves Wi-Fi
- * air time and decoding for bits the codec would drop. A change of format
- * builds a new pipe and hands it to the Sendspin player (client restart:
- * the running stream ends, the server reconnects within seconds, and
- * playback may have to be started again) and to bt_source (same rate: the
- * stream restarts at once; a new rate: the speaker link reconnects with
- * endpoints at that rate, a few seconds of silence). The statistics lines:
- *   STATS  Bluetooth link and stream task, pipe, CPU idle, heap
- *          (the proof of concept's format)
- *   LATE   lateness histogram and stream counters
- *   BT     stack reports counted from its log (congestion, queue overflow,
- *          drops) and the stream task's timing broken down by part
- *   SS     Sendspin: connection, stream, audio accounting, volume, delay
- *   TASKS  CPU use per task since the previous TASKS line
- *   STACKS free stack (high-water mark, bytes) per task, with TASKS
+ * Audio format and sampling rate: app_offer.c.
  *
- * Console commands besides the settings ones (see cfg_console.h) and
- * "sendspin" (see sendspin_player.h):
- *   bt scan          forget the found speaker address, search by name again
- *   bt pair [s]      be discoverable for s seconds (default 120)
- *   bt disc          drop the link (it reconnects)
- *   bt unpair        remove the bond with the current speaker, search by name
- *   bt stats         print the statistics lines now
- *   bt log quiet|show  suppress (default) or print the stack's per-packet
- *                    congestion and queue-overflow lines (always counted)
- *   bt log sync|async  diagnostics: write log lines synchronously (the
- *                    default esp_log behaviour) or through the buffer
- *   bt timer isr|task  wake the stream task from the timer interrupt
- *                    (default when supported) or from the esp_timer task
- *   bt coex bt|wifi|balance  diagnostics: radio coexistence preference
- *                    while streaming (default balance; not stored)
- *   bt role master|any  ask for the piconet master role on the audio link
- *                    (default master) or accept the role the speaker sets;
- *                    stored (setting bt_role)
- *   bt link          log role, packet types, transmit power, features
- *   bt txpwr MIN MAX|default  diagnostics: BR/EDR power levels 0..7
- *   bt pkt HEX|default  diagnostics: allowed ACL packet types mask
- *   bt afh auto|off|FIRST LAST  keep Bluetooth off the Wi-Fi channel
- *                    (default auto; auto/off stored as setting bt_afh), or
- *                    mark a fixed channel range bad until the next reboot
- *   bt hdpkt OCTETS  diagnostics: aptX HD packet size, from the next connect
- * With CONFIG_SPEAKER_CTL (off by default) also "spk", which reads the
- * speaker's settings over its vendor control channel (see speaker_ctl.h).
+ * Statistics lines: app_stats.c.
+ *
+ * Console commands: the measurement switches of "aac" in development
+ * images (CONFIG_BRIDGE_DEV_COMMANDS) here; "bt", "modem" and the other
+ * commands of the application in app_console.c.
  */
 
 #include <inttypes.h>
@@ -63,27 +27,42 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_app_desc.h"
 #include "esp_event.h"
-#include "esp_gap_bt_api.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+#include "app_coex.h"
+#include "app_layout.h"
+#include "app_priv.h"
+#include "ota_app.h"
+#include "ota_dev.h"
 #include "app_log.h"
+#if CONFIG_NETCON
+#include "netcon.h"
+#endif
+#include "panic_note.h"
 #include "audio_pipe.h"
 #include "bt_source.h"
+#include "bt_source_diag.h"
+#include "cfg_ap.h"
 #include "cfg_console.h"
 #include "cfg_settings.h"
+#include "board_modem.h"
 #include "cfg_wifi.h"
 #include "codec.h"
+#include "codec_offer.h"
 #include "mem_report.h"
 #include "sendspin_player.h"
+#include "sprof.h"
+#include "heap_low.h"
+#include "web_ui.h"
 #if CONFIG_SPEAKER_CTL
 #include "speaker_ctl.h"
 #endif
@@ -92,34 +71,16 @@ static const char *TAG = "bridge";
 
 #define STATS_PERIOD_MS  10000
 #define TASKS_EVERY      6        /* per-task CPU line every 6th statistics period */
-#define MAX_TASKS        40
-#define APP_TASK_STACK   4096
+/* The statistics lines need about 3 KB; the update steps this task runs
+ * for ota_app (ota_set_host()) hash an image, about 3 KB deep, at the top
+ * of the loop: 5 KB leave a margin over either. */
+#define APP_TASK_STACK   5120
 
-#ifndef BRIDGE_SOFTWARE_VERSION
-#define BRIDGE_SOFTWARE_VERSION "0.1.0"
+#if CONFIG_BRIDGE_WEB_UI
+SemaphoreHandle_t app_pipe_lock;
+static StaticSemaphore_t s_pipe_lock_buf;
 #endif
-
-typedef enum {
-    APP_MSG_PEER_FOUND,   /* .addr */
-    APP_MSG_CFG,          /* .key */
-    APP_MSG_STATS,        /* print statistics now */
-    APP_MSG_CODEC,        /* .codec: the speaker link negotiated a codec */
-} app_msg_id_t;
-
-typedef struct {
-    app_msg_id_t id;
-    union {
-        uint8_t addr[6];
-        cfg_key_t key;
-        bt_source_codec_t codec;
-    };
-} app_msg_t;
-
-static audio_pipe_t *s_pipe;
-static uint32_t s_ring_ms;
-/* Codec of the last negotiated configuration; NONE until the first one. */
-static bt_source_codec_t s_link_codec = BT_SOURCE_CODEC_NONE;
-static QueueHandle_t s_app_q;
+QueueHandle_t app_q;
 
 static void nvs_init(void)
 {
@@ -133,14 +94,14 @@ static void nvs_init(void)
     ESP_ERROR_CHECK(err);
 }
 
-static void app_post(const app_msg_t *m)
+void app_post(const app_msg_t *m)
 {
-    if (s_app_q == NULL || xQueueSend(s_app_q, m, 0) != pdTRUE) {
+    if (app_q == NULL || xQueueSend(app_q, m, 0) != pdTRUE) {
         ESP_LOGW(TAG, "application queue full; message %d dropped", (int)m->id);
     }
 }
 
-static bt_source_codec_pref_t codec_pref(cfg_codec_t c)
+bt_source_codec_pref_t app_codec_pref(cfg_codec_t c)
 {
     switch (c) {
     case CFG_CODEC_APTX:
@@ -149,8 +110,133 @@ static bt_source_codec_pref_t codec_pref(cfg_codec_t c)
         return BT_SOURCE_CODEC_PREF_SBC;
     case CFG_CODEC_APTXHD:
         return BT_SOURCE_CODEC_PREF_APTX_HD;
+    case CFG_CODEC_LDAC:
+        return BT_SOURCE_CODEC_PREF_LDAC;
+    case CFG_CODEC_AAC:
+        /* An image without AAC keeps the setting and uses the auto ranking. */
+        return bt_source_has_aac() ? BT_SOURCE_CODEC_PREF_AAC : BT_SOURCE_CODEC_PREF_AUTO;
     default:
         return BT_SOURCE_CODEC_PREF_AUTO;
+    }
+}
+
+/* --- LDAC settings --------------------------------------------------------------------------- */
+
+static bt_source_ldac_quality_t ldac_quality(cfg_ldac_q_t q)
+{
+    switch (q) {
+    case CFG_LDAC_Q_AUTO:
+        return BT_SOURCE_LDAC_Q_AUTO;
+    case CFG_LDAC_Q_HQ:
+        return BT_SOURCE_LDAC_Q_HQ;
+    case CFG_LDAC_Q_MQ:
+        return BT_SOURCE_LDAC_Q_MQ;
+    case CFG_LDAC_Q_SQ:
+    default:
+        return BT_SOURCE_LDAC_Q_SQ;
+    }
+}
+
+/* Applies the stored LDAC quality; a build without LDAC keeps it stored only. */
+static void apply_ldac_quality(void)
+{
+    esp_err_t err = bt_source_set_ldac_quality(ldac_quality(cfg_get_ldac_q()));
+    if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
+        ESP_LOGW(TAG, "LDAC quality: %s", esp_err_to_name(err));
+    }
+}
+
+/* Tells the console about LDAC in this build, logs once what a stored
+ * setting means in a build without it, and applies the stored quality. */
+static void ldac_setup(void)
+{
+    bool has = bt_source_has_ldac();
+    cfg_console_set_ldac(has, has && !bt_source_log_signals() ? RATE_QUEUE_FULL_ONLY : NULL);
+    if (!has && cfg_get_codec() == CFG_CODEC_LDAC) {
+        ESP_LOGW(TAG, "codec ldac: LDAC is not in this build; using the aptxhd ranking");
+    }
+    apply_ldac_quality();
+}
+
+/* --- AAC settings ---------------------------------------------------------------------------- */
+
+/* Applies the stored AAC bit rate; a build without AAC keeps it stored only. */
+static void apply_aac_bitrate(void)
+{
+    esp_err_t err = bt_source_set_aac_bitrate(cfg_get_aac_br_kbps() * 1000u);
+    if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
+        ESP_LOGW(TAG, "AAC bit rate: %s", esp_err_to_name(err));
+    }
+}
+
+#if CODEC_AAC_ENABLED && CONFIG_BRIDGE_DEV_COMMANDS
+/*
+ * Development images: measurement switches, not stored: `aac pkt auto|2dh5|3dh5|any` (the carrier of the
+ * bit rate rule), `aac tables int|ext` (the encoder's shared tables) and
+ * `aac mem default|in|out` (the encoder's working state: the chosen part
+ * inside, all inside, all outside); for encoders opened from now on.
+ */
+static int aac_diag(int argc, char **argv)
+{
+    if (argc == 3 && strcmp(argv[1], "pkt") == 0) {
+        for (int i = 0; i < 4; i++) {
+            if (strcmp(argv[2], app_aac_carriers[i]) == 0) {
+                bt_source_set_aac_diag(i, -1);
+                cfg_console_reply(true, "aac pkt %s (links planned from now on)", app_aac_carriers[i]);
+                return 0;
+            }
+        }
+    } else if (argc == 3 && strcmp(argv[1], "tables") == 0 &&
+               (strcmp(argv[2], "int") == 0 || strcmp(argv[2], "ext") == 0)) {
+        bt_source_set_aac_diag(-1, strcmp(argv[2], "int") == 0);
+        cfg_console_reply(true, "aac tables %s (links planned from now on)", argv[2]);
+        return 0;
+    } else if (argc == 3 && strcmp(argv[1], "mem") == 0) {
+        const uint32_t p = strcmp(argv[2], "default") == 0 ? codec_aac_w_place_default()
+                         : strcmp(argv[2], "in") == 0      ? codec_aac_w_place_all()
+                         : strcmp(argv[2], "out") == 0     ? 0u
+                                                           : UINT32_MAX;
+        if (p != UINT32_MAX) {
+            codec_aac_set_w_place(p);
+            cfg_console_reply(true, "aac mem %s (encoders opened from now on)", argv[2]);
+            return 0;
+        }
+    } else if (argc == 2 && (strcmp(argv[1], "pkt") == 0 || strcmp(argv[1], "tables") == 0 ||
+                             strcmp(argv[1], "mem") == 0)) {
+        const uint32_t p = codec_aac_w_place();
+        cfg_console_reply(true, "aac pkt %s, tables %s, mem %s (parts 0x%02x)", app_aac_carriers[codec_aac_carrier()],
+                          codec_aac_tables_internal() ? "int" : "ext",
+                          p == codec_aac_w_place_default() ? "default" : p == codec_aac_w_place_all() ? "in" : p == 0 ? "out" : "other",
+                          (unsigned)p);
+        return 0;
+    }
+    cfg_console_reply(false, "usage: aac pkt [auto|2dh5|3dh5|any] | aac tables [int|ext] | aac mem [default|in|out]");
+    return 0;
+}
+#endif
+
+static void aac_setup(void)
+{
+#if CODEC_AAC_ENABLED && CONFIG_BRIDGE_DEV_COMMANDS
+    cfg_console_set_aac(true, aac_diag);
+#elif CODEC_AAC_ENABLED
+    cfg_console_set_aac(true, NULL);
+#else
+    cfg_console_set_aac(false, NULL);
+    if (cfg_get_codec() == CFG_CODEC_AAC) {
+        ESP_LOGW(TAG, "codec aac: AAC is not in this build; using the auto ranking");
+    }
+#endif
+    apply_aac_bitrate();
+}
+
+/* Applies the stored SBC settings (channel mode, allocation, bitpool limit). */
+static void apply_sbc(void)
+{
+    uint32_t v = cfg_get_sbc();
+    esp_err_t err = bt_source_set_sbc_tune(CFG_SBC_MODE(v), CFG_SBC_SNR(v) != 0, CFG_SBC_BP(v));
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "SBC settings: %s", esp_err_to_name(err));
     }
 }
 
@@ -166,9 +252,23 @@ static void on_bt_event(const bt_source_event_t *evt, void *ctx)
 {
     (void)ctx;
     sendspin_player_bt_event(evt);
+    app_coex_bt_event(evt);
     switch (evt->id) {
     case BT_SOURCE_EVT_STATE:
         ESP_LOGI(TAG, "speaker link: %s", bt_source_state_name(evt->state));
+#if CONFIG_NETCON
+        netcon_set_streaming(evt->state == BT_SOURCE_STATE_STREAMING);
+#endif
+        cfg_ap_set_streaming(evt->state == BT_SOURCE_STATE_STREAMING);
+        ota_set_streaming(evt->state == BT_SOURCE_STATE_STREAMING);
+#if CONFIG_SPEAKER_CTL
+        speaker_ctl_link_event(evt->state == BT_SOURCE_STATE_CONNECTED ||
+                               evt->state == BT_SOURCE_STATE_STREAMING);
+#endif
+        if (evt->state != BT_SOURCE_STATE_CONNECTED && evt->state != BT_SOURCE_STATE_STREAMING) {
+            app_msg_t m = { .id = APP_MSG_LINK_DOWN };
+            app_post(&m);
+        }
         break;
     case BT_SOURCE_EVT_CODEC:
         ESP_LOGI(TAG, "codec %s %" PRIu32 " Hz %u-bit input mtu %u payload %u frames/packet %u (%" PRIu32
@@ -177,11 +277,21 @@ static void on_bt_event(const bt_source_event_t *evt, void *ctx)
                  evt->codec.audio_mtu, evt->codec.payload_max, evt->codec.frames_per_packet, evt->codec.packet_us,
                  evt->codec.sbc_bitpool);
         {
-            /* The pipe's width follows the codec: handled in the application task. */
-            app_msg_t m = { .id = APP_MSG_CODEC, .codec = evt->codec.codec };
+            /* The pipe's width and rate follow the link: handled in the application task. */
+            app_msg_t m = { .id = APP_MSG_CODEC, .codec = evt->codec.codec, .rate_hz = evt->codec.rate_hz };
             app_post(&m);
         }
         break;
+    case BT_SOURCE_EVT_RATE: {
+        ESP_LOGI(TAG, "rate request %" PRIu32 " Hz: %s, link at %" PRIu32 " Hz", evt->rate.requested_hz,
+                 evt->rate.ok ? "done" : "not reached", evt->rate.rate_hz);
+        app_msg_t m = { .id = APP_MSG_RATE_RESULT };
+        m.rate.requested_hz = evt->rate.requested_hz;
+        m.rate.got_hz = evt->rate.rate_hz;
+        m.rate.ok = evt->rate.ok;
+        app_post(&m);
+        break;
+    }
     case BT_SOURCE_EVT_PEER_FOUND: {
         ESP_LOGI(TAG, "speaker found: %02x:%02x:%02x:%02x:%02x:%02x \"%s\"", evt->peer.addr[0], evt->peer.addr[1],
                  evt->peer.addr[2], evt->peer.addr[3], evt->peer.addr[4], evt->peer.addr[5], evt->peer.name);
@@ -208,7 +318,8 @@ static void on_cfg_change(cfg_key_t key, void *ctx)
 {
     (void)ctx;
     if (key == CFG_KEY_SPEAKER || key == CFG_KEY_CODEC || key == CFG_KEY_BT_AFH || key == CFG_KEY_BT_ROLE ||
-        key == CFG_KEY_RATE || key == CFG_KEY_BITS || key == CFG_KEY_ALL) {
+        key == CFG_KEY_RATE || key == CFG_KEY_BITS || key == CFG_KEY_LDAC_Q || key == CFG_KEY_RATE_MAX ||
+        key == CFG_KEY_RATE_MODE || key == CFG_KEY_AAC_BR || key == CFG_KEY_SBC || key == CFG_KEY_ALL) {
         app_msg_t m = { .id = APP_MSG_CFG, .key = key };
         app_post(&m);
     }
@@ -228,185 +339,14 @@ static void apply_speaker(void)
     }
 }
 
-/* --- Audio format ------------------------------------------------------------------------ */
-
-/* Whether the codec preference lets aptX HD be used at all. */
-static bool pref_allows_hd(void)
+/* A Wi-Fi network trial has a step due (from the Wi-Fi event or timer task): its store writes
+ * NVS, so it runs on this task. A full queue is retried by the trial's next timer tick. */
+static void wifi_trial_kick(void)
 {
-#if CODEC_APTX_HD_ENABLED
-    cfg_codec_t c = cfg_get_codec();
-    return c == CFG_CODEC_AUTO || c == CFG_CODEC_APTXHD;
-#else
-    return false;
-#endif
-}
-
-/* Sample width the pipe should have: 24 only while aptX HD can carry it. */
-static unsigned wanted_bits(void)
-{
-    if (cfg_get_bits() != 24 || !pref_allows_hd()) {
-        return 16;
+    app_msg_t m = { .id = APP_MSG_WIFI_TRIAL };
+    if (app_q != NULL) {
+        (void)xQueueSend(app_q, &m, 0);
     }
-    return (s_link_codec == BT_SOURCE_CODEC_NONE || s_link_codec == BT_SOURCE_CODEC_APTX_HD) ? 24 : 16;
-}
-
-/* Bring the pipe to the wanted format (application task). */
-static void apply_audio_format(void)
-{
-    uint32_t rate = cfg_get_rate();
-    unsigned bits = wanted_bits();
-    if (s_pipe != NULL && audio_pipe_rate(s_pipe) == rate && audio_pipe_bits(s_pipe) == bits) {
-        return;
-    }
-    ESP_LOGI(TAG, "audio format %" PRIu32 " Hz %u-bit -> %" PRIu32 " Hz %u-bit", audio_pipe_rate(s_pipe),
-             audio_pipe_bits(s_pipe), rate, bits);
-    audio_pipe_t *np = audio_pipe_create_fmt(AUDIO_PIPE_FRAMES_FROM_MS_AT(s_ring_ms, rate), rate, bits);
-    if (np == NULL) {
-        ESP_LOGE(TAG, "no memory for a %" PRIu32 " ms pipe at %" PRIu32 " Hz %u-bit; format unchanged", s_ring_ms,
-                 rate, bits);
-        return;
-    }
-    esp_err_t e1 = sendspin_player_set_pipe(np, s_ring_ms);
-    esp_err_t e2 = bt_source_set_pipe(np);
-    if (e1 != ESP_OK || e2 != ESP_OK) {
-        /* One side may still use the old pipe: keep it rather than free it under its reader. */
-        ESP_LOGE(TAG, "pipe handover: sendspin %s, bt_source %s; old pipe kept", esp_err_to_name(e1),
-                 esp_err_to_name(e2));
-        s_pipe = np;
-        return;
-    }
-    audio_pipe_destroy(s_pipe);
-    s_pipe = np;
-    mem_report_log("pipe");
-}
-
-/* --- Statistics ------------------------------------------------------------------------- */
-
-static uint64_t s_last_idle[2];
-static int64_t s_last_t;
-
-static void stats_line(void)
-{
-    bt_source_stats_t st;
-    bt_source_get_stats(&st, true);
-    bt_source_link_info_t li;
-    bt_source_get_link_info(&li);
-    audio_pipe_stats_t ps;
-    audio_pipe_get_stats(s_pipe, &ps, true);
-
-    int64_t t = esp_timer_get_time();
-    float idle[2] = { 0, 0 };
-    for (int c = 0; c < 2; c++) {
-        uint64_t v = ulTaskGetIdleRunTimeCounterForCore(c);
-        if (s_last_t != 0 && t > s_last_t) {
-            idle[c] = 100.0f * (float)(v - s_last_idle[c]) / (float)(t - s_last_t);
-        }
-        s_last_idle[c] = v;
-    }
-    s_last_t = t;
-
-    const uint32_t icaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    ESP_LOGI(TAG,
-             "STATS t=%" PRId64 " st=%s codec=%s/%s mtu=%u pl=%u fpp=%u pkts=%" PRIu32 " qfull=%" PRIu32
-             " err=%" PRIu32 " alloc=%" PRIu32 " late=%" PRIu32 " latemax=%" PRIu32 "us@%.2f resync=%" PRIu32
-             " work=%" PRIu32 "/%" PRIu32 "us under=%" PRIu64 "/%" PRIu32 " fill=%" PRIu32 " rssi=%d%s"
-             " idle0=%.1f idle1=%.1f heap=%u min=%u blk=%u psram=%u stk=%" PRIu32 " fmt=%" PRIu32 "/%u>%u",
-             t / 1000000, bt_source_state_name(st.state), bt_source_codec_name(st.codec),
-             bt_source_codec_pref_name(st.codec_pref), st.audio_mtu, st.payload_max, st.frames_per_packet,
-             st.packets_sent, st.send_fail_full, st.send_fail_other, st.alloc_fail, st.late, st.win_late_max_us,
-             (double)st.win_late_max_at_us / 1e6, st.resyncs, st.win_work_avg_us, st.win_work_max_us,
-             ps.underrun_frames, ps.underruns, ps.fill, st.rssi_delta, st.rssi_valid ? "" : "?", (double)idle[0],
-             (double)idle[1], (unsigned)heap_caps_get_free_size(icaps),
-             (unsigned)heap_caps_get_minimum_free_size(icaps), (unsigned)heap_caps_get_largest_free_block(icaps),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-             st.stack_free_min, st.rate_hz, st.pipe_bits, st.enc_bits);
-
-    char hist[96];
-    size_t o = 0;
-    for (int i = 0; i < BT_SOURCE_LATE_HIST_BINS && o < sizeof(hist) - 12; i++) {
-        o += (size_t)snprintf(hist + o, sizeof(hist) - o, "%s%" PRIu32, i ? "," : "", st.late_hist[i]);
-    }
-    ESP_LOGI(TAG, "LATE hist(<=250,500,1k,2k,5k,10k,15k,>15k us)=[%s] real=%" PRIu64 " sil=%" PRIu64
-                  " starts=%" PRIu32 " conn=%" PRIu32 "/%" PRIu32 " disc=%" PRIu32 " slip=%" PRId64 "us",
-             hist, st.real_frames, st.silence_frames, st.stream_starts, st.connects, st.connect_attempts,
-             st.disconnects, st.slip_us);
-
-    ESP_LOGI(TAG,
-             "BT cong=%" PRIu32 "/%" PRIu32 "ep maxep=%" PRIu32 " txqovf=%" PRIu32 " mdrop=%" PRIu32 " bterr=%" PRIu32
-             " role=%s pkt=%04x txp=%d..%d coex=%s timer=%s tlate=%" PRIu32 " read=%" PRIu32 " enc=%" PRIu32 "/%" PRIu32 " alloc=%" PRIu32
-             " send=%" PRIu32 "us log=%s/%s drop=%" PRIu32,
-             st.cong, st.cong_episodes, st.cong_episode_max, st.txq_overflow, st.media_drop, st.bt_log_errors,
-             li.role == 0 ? "m" : li.role == 1 ? "s" : "?", li.pkt_types, li.tx_power_min,
-             li.tx_power_max,
-             bt_source_coex_pref() == BT_SOURCE_COEX_BT ? "bt" : bt_source_coex_pref() == BT_SOURCE_COEX_WIFI ? "wifi" : "balance",
-             bt_source_timer_isr() ? "isr" : "task", st.win_timer_late_max_us, st.win_read_max_us,
-             st.win_enc_avg_us, st.win_enc_max_us, st.win_alloc_max_us, st.win_send_max_us,
-             app_log_async() ? "async" : "sync", bt_source_log_quiet() ? "quiet" : "show", app_log_dropped());
-
-    sendspin_player_stats_t ss;
-    sendspin_player_get_stats(&ss);
-    wifi_link_info_t wl;
-    wifi_get_link_info(&wl);
-    ESP_LOGI(TAG,
-             "SS conn=%s sync=%s%+" PRId32 "us stream=%s/%" PRIu32 "/%" PRIu32 " audio=%s avail=%d"
-             " in=%" PRIu64 " rep=%" PRIu64 " forced=%" PRIu64 " disc=%" PRIu64 " flush=%" PRIu64 " pipe_in=%" PRIu64
-             " short=%" PRIu32 " vol=%u%s delay=%u buf=%" PRIu32 " starts=%" PRIu32 " cmds=%" PRIu32
-             " stk=%" PRIu32 " wifi=%s/%d/ch%u/rc%" PRIu32 " offer=%" PRIu32 "/%u got=%s/%" PRIu32 "/%u",
-             !ss.running ? "stopped" : !ss.connected ? "none" : ss.paired ? "paired" : "guest",
-             ss.time_synced ? "yes" : "no", ss.sync_error_us, ss.streaming ? "on" : "off", ss.stream_starts,
-             ss.stream_ends, ss.discarding ? "discard" : "speaker", ss.available, ss.frames_written,
-             ss.frames_reported, ss.frames_forced, ss.frames_discarded, ss.frames_flushed, ps.frames_in,
-             ss.short_writes, ss.volume, ss.muted ? "m" : "", ss.output_delay_ms, ss.buffer_bytes, ss.client_starts,
-             ss.commands_sent, ss.task_stack_free, wl.ready ? "up" : "down", wl.rssi, wl.channel, wl.reconnects,
-             ss.pipe_rate, ss.pipe_bits, sendspin_player_codec_name(ss.stream_codec), ss.stream_rate,
-             ss.stream_bits);
-}
-
-static TaskStatus_t s_ts[MAX_TASKS];
-static struct {
-    UBaseType_t num;
-    configRUN_TIME_COUNTER_TYPE rt;
-} s_prev_rt[MAX_TASKS];
-static unsigned s_prev_n;
-static configRUN_TIME_COUNTER_TYPE s_prev_total;
-
-/* CPU use per task since the previous call, in percent of one core. */
-static void tasks_line(void)
-{
-    configRUN_TIME_COUNTER_TYPE total = 0;
-    UBaseType_t n = uxTaskGetSystemState(s_ts, MAX_TASKS, &total);
-    configRUN_TIME_COUNTER_TYPE dt = total - s_prev_total;
-    char out[480];
-    size_t o = 0;
-    for (UBaseType_t i = 0; i < n; i++) {
-        configRUN_TIME_COUNTER_TYPE prev = 0;
-        for (unsigned k = 0; k < s_prev_n; k++) {
-            if (s_prev_rt[k].num == s_ts[i].xTaskNumber) {
-                prev = s_prev_rt[k].rt;
-                break;
-            }
-        }
-        float pct = dt ? 100.0f * (float)(s_ts[i].ulRunTimeCounter - prev) / (float)dt : 0.0f;
-        if (pct >= 0.3f && o < sizeof(out) - 32) {
-            BaseType_t core = xTaskGetCoreID(s_ts[i].xHandle);
-            o += (size_t)snprintf(out + o, sizeof(out) - o, " %s/%c:%.1f", s_ts[i].pcTaskName,
-                                  core == tskNO_AFFINITY ? '*' : (char)('0' + core), (double)pct);
-        }
-    }
-    for (UBaseType_t i = 0; i < n && i < MAX_TASKS; i++) {
-        s_prev_rt[i].num = s_ts[i].xTaskNumber;
-        s_prev_rt[i].rt = s_ts[i].ulRunTimeCounter;
-    }
-    s_prev_n = n < MAX_TASKS ? n : MAX_TASKS;
-    s_prev_total = total;
-    ESP_LOGI(TAG, "TASKS %% of one core, name/core:%s", out);
-
-    o = 0;
-    for (UBaseType_t i = 0; i < n && o < sizeof(out) - 32; i++) {
-        o += (size_t)snprintf(out + o, sizeof(out) - o, " %s:%u", s_ts[i].pcTaskName,
-                              (unsigned)s_ts[i].usStackHighWaterMark);
-    }
-    ESP_LOGI(TAG, "STACKS free bytes:%s", out);
 }
 
 /* --- Application task ------------------------------------------------------------------- */
@@ -424,19 +364,19 @@ static void tasks_line(void)
  * checked on every stats period, so a reconnect to another channel is
  * followed within one period; bt_source re-applies it on each connection. */
 #define AFH_GUARD_MHZ 2
-static bool s_afh_auto = true;
-static uint8_t s_afh_chan;
+bool app_afh_auto = true;
+uint8_t app_afh_chan;
 
 static void afh_follow_wifi(bool force)
 {
-    if (!s_afh_auto) {
+    if (!app_afh_auto) {
         return;
     }
     wifi_ap_record_t ap;
     if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || ap.primary < 1 || ap.primary > 14) {
         return;
     }
-    if (ap.primary == s_afh_chan && !force) {
+    if (ap.primary == app_afh_chan && !force) {
         return;
     }
     int f = ap.primary == 14 ? 2484 : 2407 + 5 * ap.primary;
@@ -455,7 +395,7 @@ static void afh_follow_wifi(bool force)
     lc.afh_bad_first = (uint8_t)lo;
     lc.afh_bad_last = (uint8_t)hi;
     if (bt_source_set_link_cfg(&lc) == ESP_OK) {
-        s_afh_chan = ap.primary;
+        app_afh_chan = ap.primary;
         ESP_LOGI(TAG, "AFH: Wi-Fi channel %u, Bluetooth channels %d..%d marked bad", ap.primary, lo, hi);
     }
 }
@@ -466,9 +406,13 @@ static void apply_link_settings(void)
     bt_source_link_cfg_t lc;
     bt_source_get_link_cfg(&lc);
     lc.master = cfg_get_bt_master();
-    s_afh_auto = cfg_get_bt_afh_auto();
-    if (!s_afh_auto) {
-        s_afh_chan = 0;
+#if CONFIG_BT_SOURCE_LINK_POLICY
+    /* bt_role ask: the role is asked for, the link is not dropped for it. */
+    bt_source_set_role_reconnect(cfg_get_bt_role() == CFG_BT_ROLE_MASTER);
+#endif
+    app_afh_auto = cfg_get_bt_afh_auto();
+    if (!app_afh_auto) {
+        app_afh_chan = 0;
         lc.afh_bad_first = 1; /* none */
         lc.afh_bad_last = 0;
     }
@@ -476,17 +420,24 @@ static void apply_link_settings(void)
     afh_follow_wifi(true);
 }
 
+/* Wakes the application task for an update step (ota_set_host()). */
+static bool ota_host_post(void)
+{
+    app_msg_t m = { .id = APP_MSG_OTA };
+    return app_q != NULL && xQueueSend(app_q, &m, pdMS_TO_TICKS(1000)) == pdTRUE;
+}
+
 static void app_task(void *arg)
 {
     (void)arg;
     TickType_t next = xTaskGetTickCount() + pdMS_TO_TICKS(STATS_PERIOD_MS);
     unsigned k = 0;
-    tasks_line();
+    app_stats_tasks_line();
     for (;;) {
         TickType_t now = xTaskGetTickCount();
         TickType_t wait = (TickType_t)(next - now) > pdMS_TO_TICKS(STATS_PERIOD_MS) ? 0 : next - now;
         app_msg_t m;
-        if (xQueueReceive(s_app_q, &m, wait) == pdTRUE) {
+        if (xQueueReceive(app_q, &m, wait) == pdTRUE) {
             switch (m.id) {
             case APP_MSG_PEER_FOUND: {
                 /* Keep the found address so later connections page it
@@ -502,181 +453,65 @@ static void app_task(void *arg)
                     apply_speaker();
                 }
                 if (m.key == CFG_KEY_CODEC || m.key == CFG_KEY_ALL) {
-                    bt_source_set_codec_pref(codec_pref(cfg_get_codec()));
+                    bt_source_set_codec_pref(app_codec_pref(cfg_get_codec()));
                 }
-                if (m.key == CFG_KEY_CODEC || m.key == CFG_KEY_RATE || m.key == CFG_KEY_BITS ||
-                    m.key == CFG_KEY_ALL) {
-                    apply_audio_format();
-                }
+                app_offer_on_cfg(m.key);
                 if (m.key == CFG_KEY_BT_AFH || m.key == CFG_KEY_BT_ROLE || m.key == CFG_KEY_ALL) {
                     apply_link_settings();
                 }
+                if (m.key == CFG_KEY_LDAC_Q || m.key == CFG_KEY_ALL) {
+                    apply_ldac_quality();
+                }
+                if (m.key == CFG_KEY_AAC_BR || m.key == CFG_KEY_ALL) {
+                    apply_aac_bitrate();
+                }
+                if (m.key == CFG_KEY_SBC || m.key == CFG_KEY_ALL) {
+                    apply_sbc();
+                }
                 break;
             case APP_MSG_STATS:
-                stats_line();
-                tasks_line();
+                app_stats_line();
+                app_stats_tasks_line();
+                break;
+            case APP_MSG_WEB:
+                web_ui_run_job();   /* writes NVS: this task's stack is internal */
+                break;
+            case APP_MSG_WIFI_TRIAL:
+                wifi_trial_run();   /* stores the network when it is taken: NVS again */
+                break;
+            case APP_MSG_OTA:
+                ota_host_run();     /* checks and selects the recovery image, restarts: flash, on this stack */
                 break;
             case APP_MSG_CODEC:
-                /* NONE (no encoder) says nothing about the speaker: keep the last codec, so a
-                 * reconnect does not switch the width back and forth. */
-                if (m.codec != BT_SOURCE_CODEC_NONE) {
-                    s_link_codec = m.codec;
-                    apply_audio_format();
-                }
+                app_offer_on_codec(m.codec, m.rate_hz);
+                break;
+            case APP_MSG_LINK_DOWN:
+                app_offer_on_link_down();
+                break;
+            case APP_MSG_RATE_REQ:
+                app_offer_on_rate_req(m.rate_hz);
+                break;
+            case APP_MSG_RATE_RESULT:
+                app_offer_on_rate_result(m.rate.requested_hz, m.rate.got_hz, m.rate.ok);
                 break;
             }
             continue;
         }
         next += pdMS_TO_TICKS(STATS_PERIOD_MS);
         afh_follow_wifi(false);
-        stats_line();
+        app_stats_line();
         if (++k % TASKS_EVERY == 0) {
-            tasks_line();
+            app_stats_tasks_line();
         }
     }
 }
 
-/* --- Console ------------------------------------------------------------------------------- */
-
-static int cmd_bt(int argc, char **argv)
-{
-    const char *sub = argc > 1 ? argv[1] : "";
-    esp_err_t err = ESP_OK;
-    if (strcmp(sub, "scan") == 0 && argc == 2) {
-        /* A stored address would win over the name: drop it. */
-        err = cfg_set_speaker_addr(NULL);
-        if (err == ESP_OK) {
-            err = bt_source_scan();
-        }
-    } else if (strcmp(sub, "pair") == 0 && argc <= 3) {
-        uint32_t s = 120;
-        if (argc == 3 && !cfg_parse_uint(argv[2], 0, 3600, &s)) {
-            cfg_console_reply(false, "usage: bt pair [seconds 0..3600]");
-            return 0;
-        }
-        err = bt_source_pairing_window(s);
-    } else if (strcmp(sub, "disc") == 0 && argc == 2) {
-        err = bt_source_disconnect();
-    } else if (strcmp(sub, "unpair") == 0 && argc == 2) {
-        /* The next connection pairs anew, which needs the speaker in pairing mode. */
-        bt_source_stats_t st;
-        bt_source_get_stats(&st, false);
-        if (st.peer_valid) {
-            esp_bd_addr_t a;
-            memcpy(a, st.peer_addr, sizeof(a));
-            esp_bt_gap_remove_bond_device(a);
-        }
-        err = cfg_set_speaker_addr(NULL);
-        if (err == ESP_OK) {
-            err = bt_source_scan();
-        }
-    } else if (strcmp(sub, "stats") == 0 && argc == 2) {
-        app_msg_t m = { .id = APP_MSG_STATS };
-        app_post(&m);
-    } else if (strcmp(sub, "log") == 0 && argc == 3 &&
-               (strcmp(argv[2], "quiet") == 0 || strcmp(argv[2], "show") == 0)) {
-        bt_source_log_set_quiet(strcmp(argv[2], "quiet") == 0);
-    } else if (strcmp(sub, "log") == 0 && argc == 3 &&
-               (strcmp(argv[2], "sync") == 0 || strcmp(argv[2], "async") == 0)) {
-        app_log_set_async(strcmp(argv[2], "async") == 0);
-    } else if (strcmp(sub, "coex") == 0 && argc == 3 &&
-               (strcmp(argv[2], "bt") == 0 || strcmp(argv[2], "wifi") == 0 || strcmp(argv[2], "balance") == 0)) {
-        bt_source_set_coex_pref(strcmp(argv[2], "bt") == 0     ? BT_SOURCE_COEX_BT
-                                : strcmp(argv[2], "wifi") == 0 ? BT_SOURCE_COEX_WIFI
-                                                               : BT_SOURCE_COEX_BALANCE);
-    } else if (strcmp(sub, "txpwr") == 0 && (argc == 3 || argc == 4)) {
-        bt_source_link_cfg_t lc;
-        bt_source_get_link_cfg(&lc);
-        uint32_t lo = 0, hi = 0;
-        if (argc == 3 && strcmp(argv[2], "default") == 0) {
-            lc.tx_power_min = lc.tx_power_max = -1;
-        } else if (argc == 4 && cfg_parse_uint(argv[2], 0, 7, &lo) && cfg_parse_uint(argv[3], 0, 7, &hi) && lo <= hi) {
-            lc.tx_power_min = (int8_t)lo;
-            lc.tx_power_max = (int8_t)hi;
-        } else {
-            cfg_console_reply(false, "usage: bt txpwr MIN MAX (0..7, 7 = +9 dBm) | default");
-            return 0;
-        }
-        err = bt_source_set_link_cfg(&lc);
-    } else if (strcmp(sub, "pkt") == 0 && argc == 3) {
-        bt_source_link_cfg_t lc;
-        bt_source_get_link_cfg(&lc);
-        char *end = NULL;
-        unsigned long v = strtoul(argv[2], &end, 16);
-        if (strcmp(argv[2], "default") == 0) {
-            v = 0;
-        } else if (end == argv[2] || *end != '\0' || v > 0xffff) {
-            cfg_console_reply(false, "usage: bt pkt HEXMASK | default");
-            return 0;
-        }
-        lc.acl_pkt_types = (uint16_t)v;
-        err = bt_source_set_link_cfg(&lc);
-    } else if (strcmp(sub, "afh") == 0 && (argc == 3 || argc == 4)) {
-        bt_source_link_cfg_t lc;
-        bt_source_get_link_cfg(&lc);
-        uint32_t lo = 0, hi = 0;
-        if (argc == 3 && (strcmp(argv[2], "auto") == 0 || strcmp(argv[2], "off") == 0)) {
-            /* stored; applied through the change notification */
-            err = cfg_set_bt_afh_auto(strcmp(argv[2], "auto") == 0);
-            cfg_console_reply(err == ESP_OK, "bt_afh=%s%s", argv[2], err == ESP_OK ? " (stored)" : "");
-            return 0;
-        } else if (argc == 4 && cfg_parse_uint(argv[2], 0, 78, &lo) && cfg_parse_uint(argv[3], 0, 78, &hi) && lo <= hi) {
-            s_afh_auto = false;
-            s_afh_chan = 0;
-            lc.afh_bad_first = (uint8_t)lo;
-            lc.afh_bad_last = (uint8_t)hi;
-        } else {
-            cfg_console_reply(false, "usage: bt afh auto | off | FIRST LAST (channels 0..78)");
-            return 0;
-        }
-        err = bt_source_set_link_cfg(&lc);
-    } else if (strcmp(sub, "role") == 0 && argc == 3 &&
-               (strcmp(argv[2], "master") == 0 || strcmp(argv[2], "any") == 0)) {
-        err = cfg_set_bt_master(strcmp(argv[2], "master") == 0);
-        cfg_console_reply(err == ESP_OK, "bt_role=%s%s", argv[2], err == ESP_OK ? " (stored)" : "");
-        return 0;
-    } else if (strcmp(sub, "link") == 0 && argc == 2) {
-        err = bt_source_log_link();
-#if CODEC_APTX_HD_ENABLED
-    } else if (strcmp(sub, "hdpkt") == 0 && argc == 3) {
-        uint32_t v = 0;
-        if (!cfg_parse_uint(argv[2], 0, 1200, &v)) {
-            cfg_console_reply(false, "usage: bt hdpkt OCTETS (0 = default; next encoder open)");
-            return 0;
-        }
-        cfg_console_reply(true, "aptX HD packet %u octets", codec_aptx_hd_set_packet_octets((uint16_t)v));
-        return 0;
+#if BRIDGE_BENCH_LDAC
+void app_bench_ldac_register(void);  /* app_bench_ldac.c */
 #endif
-    } else if (strcmp(sub, "timer") == 0 && argc == 3 &&
-               (strcmp(argv[2], "isr") == 0 || strcmp(argv[2], "task") == 0)) {
-        bt_source_set_timer_isr(strcmp(argv[2], "isr") == 0);
-    } else {
-        cfg_console_reply(false, "usage: bt scan|pair [s]|disc|unpair|stats|log quiet|show|sync|async|timer isr|task|coex bt|wifi|balance|role master|any|link|txpwr|pkt|afh|hdpkt");
-        return 0;
-    }
-    if (err != ESP_OK) {
-        cfg_console_reply(false, "%s", esp_err_to_name(err));
-    } else {
-        cfg_console_reply(true, "bt %s", sub);
-    }
-    return 0;
-}
-
-static const esp_console_cmd_t s_bt_cmd = {
-    .command = "bt",
-    .help = "Bluetooth: search by name again, be discoverable, drop the link, forget the bond, statistics, "
-            "stack log lines, stream timer",
-    .hint = "scan|pair [s]|disc|unpair|stats|log quiet|show|sync|async|timer isr|task|coex bt|wifi|balance|role master|any|link|txpwr|pkt|afh|hdpkt",
-    .func = cmd_bt,
-};
-
-static void bt_status(char *buf, size_t len, void *ctx)
-{
-    (void)ctx;
-    bt_source_stats_t st;
-    bt_source_get_stats(&st, false);
-    snprintf(buf, len, "speaker=%s codec=%s", bt_source_state_name(st.state), bt_source_codec_name(st.codec));
-}
+#if BRIDGE_BENCH_AAC
+void app_bench_aac_register(void);   /* app_bench_aac.c */
+#endif
 
 /* --- Entry -------------------------------------------------------------------------------- */
 
@@ -686,8 +521,12 @@ void app_main(void)
     app_log_start();
     bt_source_log_tap_start(true);
     mem_report_boot_info();
+    app_layout_report();
     mem_report_require_psram();
     mem_report_log("boot");
+#if CONFIG_HEAP_WATCH
+    heap_watch_start();
+#endif
 
     nvs_init();
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -696,26 +535,79 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "settings: %s", esp_err_to_name(err));
     }
+    /* Update side (CONFIG_BRIDGE_OTA): restart-loop count, probation of a
+     * fresh install, console command; empty otherwise. */
+    err = ota_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ota: %s", esp_err_to_name(err));
+    }
 
-    s_app_q = xQueueCreate(8, sizeof(app_msg_t));
-    ESP_ERROR_CHECK(s_app_q != NULL ? ESP_OK : ESP_ERR_NO_MEM);
+    app_q = xQueueCreate(8, sizeof(app_msg_t));
+#if CONFIG_BRIDGE_WEB_UI
+    app_pipe_lock = xSemaphoreCreateMutexStatic(&s_pipe_lock_buf);
+#endif
+    ESP_ERROR_CHECK(app_q != NULL ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(cfg_on_change(on_cfg_change, NULL));
 
+    /* An on-board modem is switched off before either radio starts. */
+    board_modem_start();
+#if CONFIG_BRIDGE_BOARD_LILYGO_T_A7670
+    app_console_register_modem();
+#endif
     ESP_ERROR_CHECK(wifi_start_sta());
+    wifi_trial_set_kick(wifi_trial_kick);
+    /* The set-up access point (cfg_ap.h), in images with soft-AP support:
+     * up while no network is stored, so a module without a serial port is
+     * set up over it. */
+    err = cfg_ap_start();
+    if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
+        ESP_LOGE(TAG, "set-up access point: %s", esp_err_to_name(err));
+    }
+#if CONFIG_NETCON
+    /* Development images only: the console over TCP, without a password;
+     * not created at all while the setting netcon switches it off. */
+    cfg_console_plan_t cp = cfg_console_plan_now();
+    if (cp.netcon) {
+        if (cp.netcon_kept) {
+            ESP_LOGW(TAG, "network console kept on: the serial console is off and it is the only way in");
+        }
+        err = netcon_start();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "network console: %s", esp_err_to_name(err));
+        }
+    } else {
+        ESP_LOGI(TAG, "network console off (setting netcon)");
+    }
+#endif
 
-    cfg_console_register(&s_bt_cmd);
-    cfg_status_register(bt_status, NULL);
-    ESP_ERROR_CHECK(cfg_console_start());
+    app_console_register();
+    ldac_setup();
+    aac_setup();
+    apply_sbc();
+#if BRIDGE_BENCH_LDAC
+    app_bench_ldac_register();
+#endif
+#if BRIDGE_BENCH_AAC
+    app_bench_aac_register();
+#endif
+#if CONFIG_SPROF_SAMPLER
+    sprof_register();
+#endif
+#if CONFIG_HEAP_WATCH
+    heap_watch_register();
+#endif
+    ESP_ERROR_CHECK(cfg_console_start("bridge>"));
+    panic_note_start();
+    panic_watch_start();
+    panic_watch_set_update_check(ota_busy);   /* no network remedy while an update job runs, on any task */
+    ota_health_report(OTA_HEALTH_SERVICE);
 
     uint32_t ring_ms = cfg_get_ring_ms();
     uint32_t rate = cfg_get_rate();
-    unsigned bits = wanted_bits();
-    s_ring_ms = ring_ms;
-    s_pipe = audio_pipe_create_fmt(AUDIO_PIPE_FRAMES_FROM_MS_AT(ring_ms, rate), rate, bits);
-    if (s_pipe == NULL) {
-        ESP_LOGE(TAG, "no memory for the audio pipe (%" PRIu32 " ms, %" PRIu32 " Hz, %u-bit)", ring_ms, rate, bits);
-        abort();
-    }
+    unsigned bits = app_offer_create_pipe(ring_ms, rate);
+    /* The offer at the expected link, known once bt_source_init() has read the speaker's codec record. */
+    static uint32_t first_offer[CODEC_OFFER_MAX];
+    unsigned first_n = 0;
 
     /* Static: app_main returns, bt_source may keep the pointers. */
     static uint8_t addr[6];
@@ -728,11 +620,15 @@ void app_main(void)
     bc.device_name = name;
     bc.target_addr = have_addr ? addr : NULL;
     bc.target_name = spk_name[0] ? spk_name : NULL;
-    bc.codec_pref = codec_pref(cfg_get_codec());
+    bc.codec_pref = app_codec_pref(cfg_get_codec());
     bc.event_cb = on_bt_event;
-    bc.pipe = s_pipe;
+    bc.pipe = app_pipe;
+    bc.base_rate_hz = rate;
+    app_offer_ldac_config(&bc);
     apply_link_settings();
     ESP_ERROR_CHECK(bt_source_init(&bc));
+    ota_health_report(OTA_HEALTH_BT);
+    app_offer_after_bt_init(ring_ms, rate, bits, first_offer, &first_n);
 #if CONFIG_SPEAKER_CTL
     /* Registers the console command only; the stack parts start at the first query. */
     err = speaker_ctl_init();
@@ -741,14 +637,29 @@ void app_main(void)
     }
 #endif
 
+#if CONFIG_BRIDGE_WEB_UI
+    /* The page's handlers join the Sendspin server whenever it starts. */
+    err = web_ui_start(&app_web_ops);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "status page: %s", esp_err_to_name(err));
+    }
+#endif
     sendspin_player_config_t sc = SENDSPIN_PLAYER_CONFIG_DEFAULT();
-    sc.pipe = s_pipe;
+    sc.pipe = app_pipe;
     sc.pipe_ms = ring_ms;
-    sc.software_version = BRIDGE_SOFTWARE_VERSION;
+    sc.software_version = esp_app_get_description()->version;   /* the image's own version, as the page shows it */
+    sc.offer = first_offer;
+    sc.offer_n = first_n;
     ESP_ERROR_CHECK(sendspin_player_start(&sc));
+    sendspin_player_set_rate_request_cb(app_offer_rate_request_cb, NULL);
+    app_coex_start(app_pipe, ring_ms);
     mem_report_log("started");
 
-    xTaskCreatePinnedToCore(app_task, "bridge", APP_TASK_STACK, NULL, 2, NULL, 0);
+    TaskHandle_t app_task_h = NULL;
+    if (xTaskCreatePinnedToCore(app_task, "bridge", APP_TASK_STACK, NULL, 2, &app_task_h, 0) == pdPASS) {
+        /* The update's flash steps run here from now on: no task of their own to create. */
+        ota_set_host(app_task_h, ota_host_post);
+    }
     ESP_LOGI(TAG, "bridge running (pipe %" PRIu32 " ms, %" PRIu32 " Hz, %u-bit); type 'help' for commands", ring_ms,
              rate, bits);
 }

@@ -28,6 +28,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 
 #include "app_log.h"
 
@@ -94,7 +95,12 @@ void app_log_start(void)
     if (s_ring == NULL) {
         return;
     }
-    if (xTaskCreatePinnedToCore(writer_task, "log", TASK_STACK, NULL, TASK_PRIO, NULL, tskNO_AFFINITY) != pdPASS) {
+    /* The writer only copies finished lines to the console and never
+     * writes flash, so its stack can be in PSRAM like the ring; the
+     * internal heap keeps that room for working memory. */
+    if (xTaskCreatePinnedToCoreWithCaps(writer_task, "log", TASK_STACK, NULL, TASK_PRIO, NULL, tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS &&
+        xTaskCreatePinnedToCore(writer_task, "log", TASK_STACK, NULL, TASK_PRIO, NULL, tskNO_AFFINITY) != pdPASS) {
         vRingbufferDeleteWithCaps(s_ring);
         s_ring = NULL;
         return;
