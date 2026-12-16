@@ -4,6 +4,12 @@
 # in sdkconfig (SENDSPIN_ENABLE_*).
 
 set(srcs "sendspin_player.cpp" "ss_client.cpp" "ss_console.cpp" "ss_rate.c" "ss_threads.c" "ss_decmem.c" "ss_decmem_hooks.cpp" "ss_wsrecv.c")
+if(CONFIG_SENDSPIN_PLAYER_FLAC_STREAM)
+    list(APPEND srcs "ss_flacdec.cpp")
+    if(CONFIG_SENDSPIN_PLAYER_SYNC_OVERRIDE)
+        list(APPEND srcs "ss_sync_window.cpp" "ss_sync_bridge.cpp")
+    endif()
+endif()
 
 idf_component_register(
     SRCS
@@ -38,6 +44,45 @@ idf_component_register(
 # omission into an error.
 idf_component_get_property(sendspin_lib sendspin__sendspin-cpp COMPONENT_LIB)
 target_compile_options(${sendspin_lib} PRIVATE -Wno-error=missing-field-initializers)
+
+# ss_flacdec.cpp: FLAC frames decoded by the streaming decoder
+# (components/flac_stream). micro-flac's FLACDecoder::decode() is wrapped,
+# and its destructor, so that the streaming decoder's scratch goes with the
+# library's decoder.
+if(CONFIG_SENDSPIN_PLAYER_FLAC_STREAM)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=_ZN10micro_flac11FLACDecoder6decodeEPKhjPhjRjS4_")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=_ZN10micro_flac11FLACDecoderD1Ev")
+    idf_component_get_property(flac_dir esphome__micro-flac COMPONENT_DIR)
+    set_source_files_properties(ss_flacdec.cpp PROPERTIES INCLUDE_DIRECTORIES "${flac_dir}/include")
+endif()
+
+if(CONFIG_SENDSPIN_PLAYER_SYNC_OVERRIDE)
+    # sync_override/sync_task.cpp replaces the library's src/sync_task.cpp in
+    # the library's own target (same flags and private headers). It is a
+    # modified copy of one exact version of that file: the build stops when
+    # the library's copy or the header it implements differs, and the copy
+    # has to be redone from the new original (the changes are marked
+    # "bridge: windowed hand-off").
+    idf_component_get_property(sendspin_dir_so sendspin__sendspin-cpp COMPONENT_DIR)
+    set(_so_expected_cpp 08da67c086b14d2865fef0543dcd34ffdab85a831d8b9b9f9dc25a065aa6c199)
+    set(_so_expected_h 618bd289a466c5180a81c6feb7908785c5125a6fb32eebd2beac661770da9f54)
+    file(SHA256 "${sendspin_dir_so}/src/sync_task.cpp" _so_cpp)
+    file(SHA256 "${sendspin_dir_so}/src/sync_task.h" _so_h)
+    if(NOT _so_cpp STREQUAL _so_expected_cpp OR NOT _so_h STREQUAL _so_expected_h)
+        message(FATAL_ERROR "CONFIG_SENDSPIN_PLAYER_SYNC_OVERRIDE: the library's src/sync_task.cpp or "
+                            "src/sync_task.h is not the one sync_override/sync_task.cpp was made from "
+                            "(sendspin-cpp 0.10.0). Redo the copy from the new original, or turn the option off.")
+    endif()
+    get_target_property(_so_srcs ${sendspin_lib} SOURCES)
+    list(FILTER _so_srcs EXCLUDE REGEX "/src/sync_task\\.cpp$")
+    list(APPEND _so_srcs "${CMAKE_CURRENT_LIST_DIR}/sync_override/sync_task.cpp")
+    set_property(TARGET ${sendspin_lib} PROPERTY SOURCES ${_so_srcs})
+    target_include_directories(${sendspin_lib} PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+    # the copy calls into this component
+    target_link_libraries(${sendspin_lib} PRIVATE ${COMPONENT_LIB})
+    set_source_files_properties(ss_sync_window.cpp PROPERTIES INCLUDE_DIRECTORIES "${sendspin_dir_so}/src")
+endif()
 
 # ss_threads.c: core and priority of the library's decode and protocol
 # threads, applied by name when the library configures them, and the core

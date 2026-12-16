@@ -1,5 +1,75 @@
 menu "Sendspin player (sendspin_player)"
 
+    config SENDSPIN_PLAYER_FLAC_STREAM
+        bool "Decode FLAC frames with the streaming (windowed) decoder"
+        default y
+        help
+            Decodes the frames of FLAC streams of one or two channels with
+            components/flac_stream, a short window of samples at a time,
+            instead of micro-flac's decoder, which keeps a whole block of
+            every channel as 32-bit samples. The window's working memory
+            (a few kilobytes) is taken from internal RAM at the start of
+            each stream; the library's block is not needed, so its cost per
+            byte no longer depends on the block size the server chooses.
+            micro-flac still reads the stream header and decodes every frame
+            the streaming decoder does not take (more than two channels, an
+            incomplete or damaged frame). Console: "sendspin flacdec
+            [stream|lib]" selects the decoder at run time; the status line
+            shows which one is active (fdec=).
+
+    config SENDSPIN_PLAYER_FLAC_STREAM_WINDOW
+        int "Samples per channel the streaming decoder decodes per window"
+        depends on SENDSPIN_PLAYER_FLAC_STREAM
+        range 16 4096
+        default 256
+        help
+            Working memory is (32 + window) x 4 bytes per channel (32-bit
+            stereo adds (32 + window) x 8; 17- to 24-bit audio adds
+            (32 + window) x 4 for the prediction restore's split form). Larger windows spread the
+            per-window overhead (prediction call, history move) over more
+            samples; smaller ones keep the scratch smaller. Beyond a few
+            hundred samples that overhead is a small share of the decoding,
+            so larger windows mainly cost internal RAM.
+
+    config SENDSPIN_PLAYER_FLAC_STREAM_STORE
+        int "Internal RAM for the first channel's residuals (bytes; 0: none)"
+        depends on SENDSPIN_PLAYER_FLAC_STREAM
+        range 0 131072
+        default 0
+        help
+            Stereo frames carry the first channel's subframe before the
+            second one without its length, so the decoder steps over the
+            first channel's residuals to find the second channel, and
+            decodes them again window by window. With a store it keeps them
+            while stepping over them instead (about 3 bytes per residual:
+            16-bit values, wider ones in a list beside them), for up to a
+            third of this many residuals per frame; the rest of a larger
+            block is stepped over and decoded as without a store. Taken at
+            a stream's start, only when the decoder placement rule lets
+            that much into internal RAM.
+
+    config SENDSPIN_PLAYER_SYNC_OVERRIDE
+        bool "Hand FLAC chunks to the output window by window (modified sync task)"
+        depends on SENDSPIN_PLAYER_FLAC_STREAM
+        default y
+        help
+            The library's sync task decodes each chunk whole into its decode
+            buffer before it decides on the chunk's timing and hands it to
+            the audio output. At large FLAC block sizes that buffer is larger
+            than the processor's cache, so every decoded byte is written to
+            external RAM and read back, which costs more than the decoding
+            it carries. With this option the library's sync task source is
+            replaced by a modified copy (sync_override/sync_task.cpp) that
+            reads the chunk's length from its frame header, records the
+            timing decisions against frame positions, and decodes the frames
+            one window at a time into a small internal buffer as they are
+            handed to the output, applying the decisions on the way: the
+            output receives the same samples. Only for streams whose
+            largest block decodes to 16 KB or more; smaller blocks stay
+            within the cache and keep the library's path. The build refuses any other
+            version of the library's original source. Console: "sendspin
+            syncwin [on|off]" switches it at run time (from the next chunk).
+
     config SENDSPIN_PLAYER_SYNC_TASK_CORE
         int "Core of the library's decode thread (SsSync); -1: either"
         range -1 1
