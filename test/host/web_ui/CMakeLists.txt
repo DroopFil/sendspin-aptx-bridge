@@ -24,15 +24,17 @@ foreach(t normal late_result finish_wrong_seq post_fails deadline_race)
     add_test(NAME web_ui.job_${t} COMMAND test_web_job ${t})
 endforeach()
 
-# The pairing and codec document, the device search document and the search
-# and choose requests (web_json.c; the search list is bt_disc_list.h).
+# The pairing and codec document, the device search document, the list of
+# known speakers and the search and choose requests (web_json.c; the search
+# list is bt_disc_list.h).
 add_executable(test_web_speaker test_web_speaker.c
     "${FIRMWARE_COMPONENTS_DIR}/web_ui/core/web_json.c")
 target_include_directories(test_web_speaker PRIVATE "${FIRMWARE_COMPONENTS_DIR}/web_ui/core"
     "${FIRMWARE_COMPONENTS_DIR}/bt_source/include")
 target_link_libraries(test_web_speaker PRIVATE config_host)
 target_compile_options(test_web_speaker PRIVATE ${HOST_COMPONENT_WARNINGS})
-foreach(t speaker_full speaker_unknown speaker_truncation codec_why search_doc search_many parse_search parse_choose)
+foreach(t speaker_full speaker_unknown speaker_truncation codec_why search_doc search_many parse_search parse_choose
+        known_doc known_truncation)
     add_test(NAME web_ui.${t} COMMAND test_web_speaker ${t})
 endforeach()
 

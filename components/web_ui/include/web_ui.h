@@ -33,8 +33,10 @@
  *                        no target, address, bond or record); refused while
  *                        audio streams unless {"force":true}, which is a
  *                        confirmation, not an access right
- *   POST /api/speaker    {"addr":".."} makes a device of the last search the
- *                        target speaker
+ *   POST /api/speaker    {"addr":".."} makes a device of the last search, or
+ *                        a known speaker, the target speaker
+ *   GET  /api/speaker/known  the speakers the bridge has had a link with,
+ *                        most recent first (cfg_known.h)
  *
  * In every image:
  *
@@ -111,13 +113,15 @@ typedef struct {
     /* Asks a task with an internal stack to call web_ui_run_job() soon;
      * false when the request could not be queued. */
     bool (*post_job)(void);
-    /* CONFIG_BRIDGE_WEB_UI_SEARCH (all four needed). On the server's task,
+    /* CONFIG_BRIDGE_WEB_UI_SEARCH (all five needed). On the server's task,
      * reads only of what the components keep in RAM: */
     void (*collect_speaker)(web_speaker_t *s);
     void (*collect_search)(web_search_t *s);
+    void (*collect_known)(web_known_list_t *k);
     /* On the application task (web_ui_run_job()): start the device search,
-     * and make a device of its result the target speaker. They return the
-     * HTTP status and write the answer's text into msg. */
+     * and make a device of its result, or a known speaker, the target
+     * speaker. They return the HTTP status and write the answer's text into
+     * msg. */
     int (*search)(bool force, char *msg, size_t cap);
     int (*choose)(const uint8_t addr[6], char *msg, size_t cap);
     /* CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL (both needed). On the server's task;

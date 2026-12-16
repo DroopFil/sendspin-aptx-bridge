@@ -78,6 +78,7 @@ EXT_RAM_BSS_ATTR static web_config_t s_cfg;
 #if CONFIG_BRIDGE_WEB_UI_SEARCH
 EXT_RAM_BSS_ATTR static web_speaker_t s_spk;
 EXT_RAM_BSS_ATTR static web_search_t s_search;
+EXT_RAM_BSS_ATTR static web_known_list_t s_known;
 #endif
 #if CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
 EXT_RAM_BSS_ATTR static web_spkctl_t s_spkctl;   /* server task only */
@@ -266,6 +267,19 @@ static esp_err_t speaker_get(httpd_req_t *req)
     size_t n = web_json_speaker(&s_spk, s_out, sizeof(s_out));
     if (n == 0) {
         return answer(req, 500, "the speaker's data do not fit the answer buffer");
+    }
+    httpd_resp_set_type(req, "application/json");
+    return send_and_close(req, s_out, n);
+}
+
+static esp_err_t known_get(httpd_req_t *req)
+{
+    GUARD(req);
+    memset(&s_known, 0, sizeof(s_known));
+    s_ops->collect_known(&s_known);
+    size_t n = web_json_known(&s_known, s_out, sizeof(s_out));
+    if (n == 0) {
+        return answer(req, 500, "the list of known speakers does not fit the answer buffer");
     }
     httpd_resp_set_type(req, "application/json");
     return send_and_close(req, s_out, n);
@@ -708,6 +722,7 @@ static void register_handlers(void *server)
         { .uri = "/api/search", .method = HTTP_GET, .handler = search_get },
         { .uri = "/api/search", .method = HTTP_POST, .handler = search_post },
         { .uri = "/api/speaker", .method = HTTP_POST, .handler = choose_post },
+        { .uri = "/api/speaker/known", .method = HTTP_GET, .handler = known_get },
 #endif
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
@@ -810,7 +825,8 @@ esp_err_t web_ui_start(const web_ui_ops_t *ops)
         return ESP_ERR_INVALID_ARG;
     }
 #if CONFIG_BRIDGE_WEB_UI_SEARCH
-    if (ops->collect_speaker == NULL || ops->collect_search == NULL || ops->search == NULL || ops->choose == NULL) {
+    if (ops->collect_speaker == NULL || ops->collect_search == NULL || ops->collect_known == NULL ||
+        ops->search == NULL || ops->choose == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 #endif

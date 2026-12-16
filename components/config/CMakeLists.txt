@@ -1,13 +1,14 @@
 # Settings store (NVS), serial console, Wi-Fi station bring-up and the
 # set-up access point (cfg_ap.h); see the
 # headers in include/ and README.md. cfg_values.c, cfg_settings.c,
-# cfg_table.c, cfg_ap_rule.c and cfg_wifi_pin.c are also built by the host tests (test/host/config) against an in-memory
+# cfg_known.c, cfg_table.c, cfg_ap_rule.c and cfg_wifi_pin.c are also built by the host tests (test/host/config) against an in-memory
 # replacement for cfg_port_esp.c.
 
 idf_component_register(
     SRCS
         "cfg_values.c"
         "cfg_settings.c"
+        "cfg_known.c"
         "cfg_table.c"
         "cfg_port_esp.c"
         "cfg_console.c"

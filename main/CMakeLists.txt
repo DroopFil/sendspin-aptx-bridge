@@ -7,7 +7,7 @@
 # app_coex.c compiles to nothing without CONFIG_BRIDGE_COEX_POLICY,
 # app_web.c without CONFIG_BRIDGE_WEB_UI, app_spk.c without
 # CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL.
-set(app_srcs "app/app_main_bridge.c" "app/app_offer.c" "app/app_stats.c" "app/app_web.c" "app/app_spk.c"
+set(app_srcs "app/app_main_bridge.c" "app/app_known.c" "app/app_offer.c" "app/app_stats.c" "app/app_web.c" "app/app_spk.c"
     "app/app_console.c" "app/app_log.c" "app/app_coex.c" "app/app_layout.c" "mem_report.c")
 
 idf_component_register(

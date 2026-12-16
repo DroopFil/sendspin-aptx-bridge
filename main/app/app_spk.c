@@ -110,6 +110,7 @@ typedef struct {
 EXT_RAM_BSS_ATTR static spk_work_t s_w;
 EXT_RAM_BSS_ATTR static spk_state_t s_st_srv;   /* the server task's copy */
 EXT_RAM_BSS_ATTR static spk_state_t s_st_wrk;   /* the worker's copy */
+EXT_RAM_BSS_ATTR static bt_source_stats_t s_bt_wrk;   /* the worker's read of the link's address */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static void worker(void *arg);
@@ -149,9 +150,11 @@ static void run_query(uint32_t gen)
                                 : q == WEB_SPK_Q_NO_DRIVER   ? SPK_QUERY_NO_CONTROL
                                                              : SPK_QUERY_FAILED;
     const int64_t now = esp_timer_get_time();
+    bool same = false;
     portENTER_CRITICAL(&s_mux);
     s_w.query_running = false;
     if (gen == s_w.link_gen && s_w.link_up) {
+        same = true;
         s_w.query = q;
         s_w.query_us = now;
         bool have_values = false;
@@ -167,6 +170,16 @@ static void run_query(uint32_t gen)
         s_w.due_us = next_s ? now + US(next_s) : 0;
     }
     portEXIT_CRITICAL(&s_mux);
+    /* The list of known speakers notes whether a driver matched the speaker of this link. */
+    if (same && (q == WEB_SPK_Q_OK || q == WEB_SPK_Q_NO_DRIVER)) {
+        bt_source_get_stats(&s_bt_wrk, false);
+        portENTER_CRITICAL(&s_mux);
+        same = gen == s_w.link_gen && s_w.link_up;   /* the address read belongs to the queried link */
+        portEXIT_CRITICAL(&s_mux);
+        if (same && s_bt_wrk.peer_valid) {
+            app_known_control(s_bt_wrk.peer_addr, q == WEB_SPK_Q_OK);
+        }
+    }
 }
 
 static void run_write(const web_spk_req_t *w, uint32_t gen)

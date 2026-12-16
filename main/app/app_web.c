@@ -40,6 +40,7 @@ EXT_RAM_BSS_ATTR static char s_web_spk[CFG_SPEAKER_NAME_MAX];
 /* The application task's copy, for the comparison before the store (the
  * store itself is handed only the copies on that task's internal stack). */
 EXT_RAM_BSS_ATTR static char s_web_spk_app[CFG_SPEAKER_NAME_MAX];
+EXT_RAM_BSS_ATTR static cfg_known_list_t s_web_known;   /* the server task's copy */
 #endif
 EXT_RAM_BSS_ATTR static uint64_t s_web_idle[2];
 EXT_RAM_BSS_ATTR static int64_t s_web_t;
@@ -209,6 +210,33 @@ static void web_collect_search(web_search_t *s)
     }
 }
 
+_Static_assert(WEB_KNOWN_MAX == CFG_KNOWN_MAX && WEB_KNOWN_NAME_MAX == CFG_KNOWN_NAME_MAX &&
+                   (int)WEB_KNOWN_CTL_MATCHED == (int)CFG_KNOWN_CTL_MATCHED &&
+                   (int)WEB_KNOWN_CTL_NONE == (int)CFG_KNOWN_CTL_NONE,
+               "web_json.h's known speakers follow cfg_known.h");
+
+static void web_collect_known(web_known_list_t *k)
+{
+    app_known_get(&s_web_known);
+    k->has_target = cfg_get_speaker_addr(k->target);
+    bt_source_get_stats(&s_web_bt, false);
+    k->state = bt_source_state_name(s_web_bt.state);
+    k->link_up = (s_web_bt.state == BT_SOURCE_STATE_CONNECTED || s_web_bt.state == BT_SOURCE_STATE_STREAMING) &&
+                 s_web_bt.peer_valid;
+    if (k->link_up) {
+        memcpy(k->link_addr, s_web_bt.peer_addr, 6);
+    }
+    k->n = s_web_known.n <= WEB_KNOWN_MAX ? s_web_known.n : WEB_KNOWN_MAX;
+    for (unsigned i = 0; i < k->n; i++) {
+        const cfg_known_t *e = &s_web_known.e[i];
+        memcpy(k->e[i].addr, e->addr, 6);
+        memcpy(k->e[i].name, e->name, sizeof(k->e[i].name));
+        k->e[i].codec = e->codec;
+        k->e[i].control = e->control;
+        k->e[i].order = e->order;
+    }
+}
+
 /* On the application task. */
 static int web_search(bool force, char *msg, size_t cap)
 {
@@ -227,13 +255,20 @@ static int web_search(bool force, char *msg, size_t cap)
     return 202;
 }
 
-/* The console's "speaker" command stores the target through the same setter (cfg_set_speaker). */
+/*
+ * A device of the last search or a known speaker becomes the target. The
+ * console's "speaker" command stores the target through the same setter
+ * (cfg_set_speaker). Nothing remembers the previous target for a way back:
+ * if the new one does not answer, the bridge keeps trying it.
+ */
 static int web_choose(const uint8_t addr[6], char *msg, size_t cap)
 {
     char name[BT_DISC_NAME_MAX], txt[CFG_BDADDR_STR_LEN];
+    _Static_assert(BT_DISC_NAME_MAX >= CFG_KNOWN_NAME_MAX, "a known speaker's name fits");
     cfg_bdaddr_format(addr, txt);
-    if (!bt_source_disc_find(addr, name, sizeof(name))) {
-        snprintf(msg, cap, "%s is not among the devices of the last search; search again", txt);
+    if (!bt_source_disc_find(addr, name, sizeof(name)) && !app_known_name(addr, name, sizeof(name))) {
+        snprintf(msg, cap, "%s is neither a known speaker nor among the devices of the last search; search again",
+                 txt);
         return 404;
     }
     if (!cfg_speaker_name_valid(name)) {
@@ -251,7 +286,7 @@ static int web_choose(const uint8_t addr[6], char *msg, size_t cap)
         snprintf(msg, cap, "not stored: %s", esp_err_to_name(err));
         return err == ESP_ERR_INVALID_ARG ? 400 : 500;
     }
-    snprintf(msg, cap, "target speaker is now %s; the bridge connects to it (pairing needs it in pairing mode)", txt);
+    snprintf(msg, cap, "target is now %s; connecting (a new pairing needs pairing mode; no automatic way back)", txt);
     return 200;
 }
 #endif
@@ -262,6 +297,7 @@ const web_ui_ops_t app_web_ops = {
 #if CONFIG_BRIDGE_WEB_UI_SEARCH
     .collect_speaker = web_collect_speaker,
     .collect_search = web_collect_search,
+    .collect_known = web_collect_known,
     .search = web_search,
     .choose = web_choose,
 #endif

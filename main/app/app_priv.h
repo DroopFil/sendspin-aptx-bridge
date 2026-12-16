@@ -11,6 +11,7 @@
 
 #include "audio_pipe.h"
 #include "bt_source.h"
+#include "cfg_known.h"
 #include "cfg_settings.h"
 #include "codec.h"
 #include "codec_offer.h"
@@ -26,6 +27,7 @@ typedef enum {
     APP_MSG_CFG,          /* .key */
     APP_MSG_STATS,        /* print statistics now */
     APP_MSG_CODEC,        /* .codec, .rate_hz: the speaker link negotiated a configuration */
+    APP_MSG_LINK_UP,      /* the speaker link is established (app_known.c) */
     APP_MSG_LINK_DOWN,    /* the speaker link is gone */
     APP_MSG_RATE_REQ,     /* .rate_hz: the Sendspin player needs the link at this rate */
     APP_MSG_RATE_RESULT,  /* .rate: bt_source's answer to a rate request */
@@ -116,6 +118,23 @@ const char *app_enc_mem_name(const bt_source_stats_t *st);
 /* Names of codec_aac_carrier_t, by value (4 entries). */
 extern const char *const app_aac_carriers[];
 #endif
+
+/* --- app_known.c: the speakers the bridge has had a link with (cfg_known.h) ----------------- */
+
+/* Start-up, after cfg_init() and bt_source_init(): loads the list; on the
+ * first start the current target becomes its first entry if it is bonded. */
+void app_known_start(void);
+/* Application task: the speaker link is established; stores the list when
+ * an entry was added or the order changed. */
+void app_known_link_up(void);
+/* Application task: the link's codec (RAM only). */
+void app_known_codec(bt_source_codec_t codec);
+/* Any task: whether a speaker-control driver matched addr (RAM only). */
+void app_known_control(const uint8_t addr[6], bool matched);
+/* Any task: the stored name of a known speaker into name; false when addr is not listed. */
+bool app_known_name(const uint8_t addr[6], char *name, size_t cap);
+/* Any task: a copy of the list. */
+void app_known_get(cfg_known_list_t *out);
 
 #if CONFIG_BRIDGE_WEB_UI
 /* --- app_web.c: the status page's handlers (web_ui_start()) ------------------------------ */

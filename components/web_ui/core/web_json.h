@@ -178,6 +178,37 @@ typedef struct {
 #define WEB_SEARCH_MIN 256
 size_t web_json_search(const web_search_t *s, char *buf, size_t cap);
 
+/*
+ * The speakers the bridge has had a link with (GET /api/speaker/known), most
+ * recent first; the device fills it from its list (cfg_known.h). Fetched
+ * when the page loads and after a change, not with the polled state.
+ */
+#define WEB_KNOWN_MAX       15
+#define WEB_KNOWN_NAME_MAX  64
+
+enum { WEB_KNOWN_CTL_UNKNOWN = 0, WEB_KNOWN_CTL_NONE, WEB_KNOWN_CTL_MATCHED };
+
+typedef struct {
+    uint8_t  addr[6];
+    char     name[WEB_KNOWN_NAME_MAX];   /* as last seen; "" none */
+    uint8_t  codec;                      /* WEB_CODEC_* last used; NONE unknown */
+    uint8_t  control;                    /* WEB_KNOWN_CTL_* */
+    uint32_t order;                      /* of its last connection */
+} web_known_t;
+
+typedef struct {
+    bool        has_target;             /* the setting speaker_addr */
+    uint8_t     target[6];
+    const char *state;                  /* bt_source_state_name() */
+    bool        link_up;
+    uint8_t     link_addr[6];           /* the speaker of the link (with link_up) */
+    uint8_t     n;
+    web_known_t e[WEB_KNOWN_MAX];
+} web_known_list_t;
+
+/* Same contract as web_json_state(); entries that do not fit are left out and "truncated" says so. */
+size_t web_json_known(const web_known_list_t *k, char *buf, size_t cap);
+
 /* "aa:bb:cc:dd:ee:ff" (lower case) into out (18 bytes). */
 void web_bdaddr_text(const uint8_t a[6], char out[18]);
 

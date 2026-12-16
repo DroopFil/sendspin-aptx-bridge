@@ -35,6 +35,8 @@ details{margin:6px 0}summary{cursor:pointer;color:#2d6cdf}
 <div id="sets"></div>
 <div id="msg"></div></div>
 <div class="card" id="pcard" hidden><h2>Pairing</h2><table id="pair"></table></div>
+<div class="card" id="ncard" hidden><h2>Known speakers</h2><table id="known"></table><div id="nmsg"></div>
+<div class="dim">Speakers this bridge has had a link with, most recent first. Connect makes one the target. If it does not answer, the bridge keeps trying it and does not go back to the previous speaker by itself: connect that one here to go back.</div></div>
 <div class="card" id="ccard" hidden><h2>Speaker codecs</h2><table id="caps"></table><div class="dim" id="capsnote"></div></div>
 <div class="card" id="kcard" hidden><h2>Speaker</h2><table id="ktab"></table><div id="kset"></div><div id="kmsg"></div></div>
 <div class="card" id="scard" hidden><h2>Bluetooth search</h2>
@@ -103,8 +105,8 @@ function show(st){
   ["Resyncs",k.resyncs],
   ["Free CPU core 0 / 1",i?i[0]+" % / "+i[1]+" %":"-"],
   ["Internal RAM free / lowest",kb(st.heap.free)+" / "+kb(st.heap.min)]]);
- if(!built){build(st);speaker();spkCtl();searchState();config()}
- else if(lastSt!==null&&lastSt!=st.speaker.state){speaker();spkCtl()}
+ if(!built){build(st);speaker();known();spkCtl();searchState();config()}
+ else if(lastSt!==null&&lastSt!=st.speaker.state){speaker();known();spkCtl()}
  lastSt=st.speaker.state;
 }
 var spk=null,lastSt=null,spolling=false;
@@ -247,12 +249,45 @@ function search(force){
   smsg(a[1].ok?"":a[1].msg,!a[1].ok);searchState();
  }).catch(function(){smsg("no answer from the device",true)});
 }
+var nwatch=null;
+function known(){fetch("/api/speaker/known",{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(showKnown).catch(function(){})}
+function showKnown(j){
+ $("ncard").hidden=false;
+ var CN={sbc:"SBC",aptx:"aptX",aptxhd:"aptX HD",ldac:"LDAC",aac:"AAC"};
+ $("known").innerHTML=j.list.length?j.list.map(function(d,i){
+  var m=[];
+  if(d.codec)m.push("last codec "+(CN[d.codec]||d.codec));
+  if(d.control=="yes")m.push("speaker settings readable");else if(d.control=="no")m.push("no speaker settings");
+  var st=d.target?(d.link?"connected":j.state):d.link?"connected":"";
+  return"<tr><td>"+esc(d.name||"(no name)")+(d.target?" <b>(current)</b>":"")+"<br><span class=dim>"+esc(d.addr)+"</span></td><td>"+esc(st)+"</td><td>"+esc(m.join(", "))+"</td><td>"+
+   (!d.target?'<button data-i="'+i+'">Connect</button>':"")+"</td></tr>";
+ }).join("")+(j.truncated?"<tr><td class=dim>more than fit the answer</td></tr>":""):"<tr><td class=dim>none yet: a speaker enters the list once the bridge has had a link with it</td></tr>";
+ $("known").onclick=function(e){var i=e.target.getAttribute("data-i");if(i!=null)connectKnown(j.list[i])};
+ if(nwatch){
+  var w=nwatch,me=j.list.filter(function(d){return d.addr==w.addr})[0];
+  if(me&&me.target&&me.link){nwatch=null;nmsg(w.name+" is connected.")}
+  else if(Date.now()>w.until){nwatch=null;nmsg(w.name+" did not answer. It may be off, out of range or connected to another device. The bridge keeps trying it; the previous speaker is not restored by itself, connect it here to go back.",true)}
+  else setTimeout(known,2000);
+ }
+}
+function nmsg(t,bad){$("nmsg").textContent=t;$("nmsg").className=bad?"bad":""}
+function connectKnown(d){
+ var nm=(d.name||"(no name)")+" ("+d.addr+")";
+ if(!confirm("Connect to "+nm+"?\n\nIt becomes the target speaker and the current one is disconnected. If it does not answer, the bridge does not go back to the current speaker by itself."))return;
+ nmsg("storing...");
+ post("/api/speaker",{addr:d.addr})
+ .then(function(j){
+  if(!j.ok){nmsg("refused: "+j.msg,true);return}
+  nmsg("connecting to "+nm+"...");nwatch={addr:d.addr,name:d.name||d.addr,until:Date.now()+30000};speaker();known();
+ })
+ .catch(function(){nmsg("no answer from the device",true)});
+}
 function choose(d){
  var cur=spk&&spk.pairing.target,curTxt=cur&&(cur.name||cur.addr)?(cur.name||"(no name)")+(cur.addr?" "+cur.addr:""):"none";
  if(!confirm("Make "+sname(d)+" ("+d.addr+") the target speaker?\n\nThe current speaker, "+curTxt+", will be replaced and the bridge connects to the new one. A speaker it has not paired with must be in pairing mode."))return;
  smsg("storing...");
  post("/api/speaker",{addr:d.addr})
- .then(function(j){smsg((j.ok?"":"refused: ")+j.msg,!j.ok);speaker();searchState()})
+ .then(function(j){smsg((j.ok?"":"refused: ")+j.msg,!j.ok);speaker();known();searchState()})
  .catch(function(){smsg("no answer from the device",true)});
 }
 $("sbtn").onclick=function(){search(false)};

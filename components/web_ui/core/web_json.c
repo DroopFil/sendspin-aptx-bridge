@@ -496,6 +496,64 @@ size_t web_json_search(const web_search_t *s, char *buf, size_t cap)
     return b.overflow ? 0 : b.len;
 }
 
+/* --- GET /api/speaker/known --------------------------------------------- */
+
+#define KNOWN_TAIL (sizeof("],\"truncated\":false}") - 1)
+
+size_t web_json_known(const web_known_list_t *k, char *buf, size_t cap)
+{
+    static const char *const ctl[] = { "null", "\"no\"", "\"yes\"" };
+    web_jb_t b;
+    web_jb_init(&b, buf, cap);
+    web_jb_raw(&b, "{\"max\":%u,\"state\":", (unsigned)WEB_KNOWN_MAX);
+    web_jb_str(&b, str_or(k->state, "?"));
+    web_jb_raw(&b, ",\"target\":");
+    if (k->has_target) {
+        put_addr(&b, k->target);
+    } else {
+        web_jb_raw(&b, "null");
+    }
+    web_jb_raw(&b, ",\"list\":[");
+    if (b.overflow || b.cap - b.len <= KNOWN_TAIL) {
+        return 0;
+    }
+    bool truncated = false;
+    const size_t full = b.cap;
+    b.cap = full - KNOWN_TAIL;
+    const unsigned n = k->n < WEB_KNOWN_MAX ? k->n : WEB_KNOWN_MAX;
+    for (unsigned i = 0; i < n; i++) {
+        const web_known_t *e = &k->e[i];
+        const size_t mark = b.len;
+        char nm[WEB_KNOWN_NAME_MAX];
+        memcpy(nm, e->name, sizeof(nm));
+        nm[sizeof(nm) - 1] = '\0';
+        const unsigned c = e->codec < WEB_CODEC_COUNT ? e->codec : WEB_CODEC_NONE;
+        web_jb_raw(&b, "%s{\"addr\":", i ? "," : "");
+        put_addr(&b, e->addr);
+        web_jb_raw(&b, ",\"name\":");
+        web_jb_str(&b, nm);
+        if (c == WEB_CODEC_NONE) {
+            web_jb_raw(&b, ",\"codec\":null");
+        } else {
+            web_jb_raw(&b, ",\"codec\":\"%s\"", s_codec_id[c]);
+        }
+        web_jb_raw(&b, ",\"control\":%s,\"order\":%" PRIu32 ",\"target\":%s,\"link\":%s}",
+                   ctl[e->control <= WEB_KNOWN_CTL_MATCHED ? e->control : WEB_KNOWN_CTL_UNKNOWN], e->order,
+                   bool_s(k->has_target && memcmp(k->target, e->addr, 6) == 0),
+                   bool_s(k->link_up && memcmp(k->link_addr, e->addr, 6) == 0));
+        if (b.overflow) {
+            b.len = mark;
+            b.buf[mark] = '\0';
+            b.overflow = false;
+            truncated = true;
+            break;
+        }
+    }
+    b.cap = full;
+    web_jb_raw(&b, "],\"truncated\":%s}", bool_s(truncated));
+    return b.overflow ? 0 : b.len;
+}
+
 /* --- POST /api/settings ------------------------------------------------- */
 
 typedef struct {

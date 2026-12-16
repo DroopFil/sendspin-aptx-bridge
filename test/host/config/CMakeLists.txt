@@ -15,6 +15,9 @@
 #                          (written by the typed setters, read back by
 #                          cfg_init), the erase rules, the key list and the
 #                          text interface's answer for every key
+#   known_list ...         the list of known speakers (cfg_known.h): add,
+#                          order, eviction, migration of the target, the
+#                          stored form and its load and store
 #   table_rows             each row of the settings table (cfg_table.def)
 #                          against the text interface: order, default,
 #                          accepted words and bounds, message
@@ -28,7 +31,7 @@ foreach(t bdaddr codec transport_values uint wifi_values names hostname quote
           unchanged_no_write write_failure open_failure speaker factory_reset
           sendspin_settings bt_link_settings audio_format ldac_settings
           coex_setting rate_settings netcon_port ota_port ap_settings sbc_setting wifi_ch consoles console_plan
-          stored_golden table_rows)
+          stored_golden table_rows known_list known_migrate known_stored)
     add_test(NAME config.${t} COMMAND test_config ${t})
 endforeach()
 

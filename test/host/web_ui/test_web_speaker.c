@@ -430,6 +430,97 @@ static int test_parse_search(void)
     return result("parse_search");
 }
 
+
+/* GET /api/speaker/known: the current one marked, the link, codec and control as given. */
+static int test_known_doc(void)
+{
+    web_known_list_t k;
+    char buf[4096];
+    memset(&k, 0, sizeof(k));
+    size_t n = web_json_known(&k, buf, sizeof(buf));
+    CHECK(n > 0 && json_balanced(buf));
+    CHECK(strcmp(buf, "{\"max\":15,\"state\":\"?\",\"target\":null,\"list\":[],\"truncated\":false}") == 0);
+
+    k.has_target = true;
+    memcpy(k.target, SPK, 6);
+    k.state = "connecting";
+    k.n = 3;
+    memcpy(k.e[0].addr, SPK, 6);
+    strcpy(k.e[0].name, "Kitchen \"Boom\"");
+    k.e[0].codec = WEB_CODEC_APTX_HD;
+    k.e[0].control = WEB_KNOWN_CTL_MATCHED;
+    k.e[0].order = 9;
+    memcpy(k.e[1].addr, (const uint8_t[6]){ 1, 2, 3, 4, 5, 6 }, 6);
+    k.e[1].codec = 77;     /* not a codec: shown as unknown */
+    k.e[1].control = 9;    /* not a value: shown as unknown */
+    k.e[1].order = 4;
+    memcpy(k.e[2].addr, (const uint8_t[6]){ 1, 2, 3, 4, 5, 7 }, 6);
+    memset(k.e[2].name, 'x', sizeof(k.e[2].name));   /* no NUL: cut at the field */
+    k.e[2].codec = WEB_CODEC_LDAC;
+    k.e[2].control = WEB_KNOWN_CTL_NONE;
+    k.e[2].order = 1;
+    n = web_json_known(&k, buf, sizeof(buf));
+    CHECK(n > 0 && n == strlen(buf) && json_balanced(buf));
+    CHECK(strstr(buf, "\"state\":\"connecting\",\"target\":\"12:34:56:ab:cd:ef\"") != NULL);
+    CHECK(strstr(buf, "{\"addr\":\"12:34:56:ab:cd:ef\",\"name\":\"Kitchen \\\"Boom\\\"\",\"codec\":\"aptxhd\","
+                      "\"control\":\"yes\",\"order\":9,\"target\":true,\"link\":false}") != NULL);
+    CHECK(strstr(buf, "{\"addr\":\"01:02:03:04:05:06\",\"name\":\"\",\"codec\":null,\"control\":null,\"order\":4,"
+                      "\"target\":false,\"link\":false}") != NULL);
+    CHECK(strstr(buf, "\"codec\":\"ldac\",\"control\":\"no\",\"order\":1") != NULL);
+    CHECK(strstr(buf, "xxx\",") != NULL && strstr(buf, "\"truncated\":false}") != NULL);
+
+    /* the link with another known speaker than the target */
+    k.link_up = true;
+    memcpy(k.link_addr, k.e[1].addr, 6);
+    n = web_json_known(&k, buf, sizeof(buf));
+    CHECK(strstr(buf, "\"order\":9,\"target\":true,\"link\":false") != NULL);
+    CHECK(strstr(buf, "\"order\":4,\"target\":false,\"link\":true") != NULL);
+    return result("known_doc");
+}
+
+/* A full list with the longest names: entries that do not fit are left out
+ * whole, the document stays valid at every buffer size from the minimum;
+ * a full list fits the page's answer buffer. */
+static int test_known_truncation(void)
+{
+    web_known_list_t k;
+    memset(&k, 0, sizeof(k));
+    k.state = "streaming";
+    k.n = WEB_KNOWN_MAX + 3;   /* more than the bound: only the bound is read */
+    for (unsigned i = 0; i < WEB_KNOWN_MAX; i++) {
+        memcpy(k.e[i].addr, (const uint8_t[6]){ 9, 9, 9, 9, 9, (uint8_t)i }, 6);
+        memset(k.e[i].name, '"', WEB_KNOWN_NAME_MAX - 1);   /* every byte escaped */
+        k.e[i].codec = WEB_CODEC_LDAC;
+        k.e[i].control = WEB_KNOWN_CTL_MATCHED;
+        k.e[i].order = 0xffffffffu - i;
+    }
+    static char full[8192];
+    const size_t nf = web_json_known(&k, full, sizeof(full));
+    CHECK(nf > 0 && nf < 4096 && json_balanced(full));
+    CHECK(strstr(full, "\"truncated\":false}") != NULL);
+    unsigned entries = 0;
+    for (const char *p = full; (p = strstr(p, "{\"addr\"")) != NULL; p++) {
+        entries++;
+    }
+    CHECK(entries == WEB_KNOWN_MAX);
+    static char buf[8192];
+    size_t min_ok = 0;
+    for (size_t cap = 1; cap <= nf + 1; cap++) {
+        const size_t n = web_json_known(&k, buf, cap);
+        if (n == 0) {
+            CHECK(min_ok == 0);   /* once it fits, every larger buffer fits */
+            continue;
+        }
+        if (min_ok == 0) {
+            min_ok = cap;
+        }
+        CHECK(n < cap && n == strlen(buf) && json_balanced(buf));
+        CHECK(cap > nf ? strcmp(buf, full) == 0 : strstr(buf, "\"truncated\":true}") != NULL);
+    }
+    CHECK(min_ok > 0);
+    return result("known_truncation");
+}
+
 static int test_parse_choose(void)
 {
     uint8_t a[6];
@@ -461,6 +552,7 @@ int main(int argc, char **argv)
         { "speaker_truncation", test_speaker_truncation }, { "codec_why", test_codec_why },
         { "search_doc", test_search_doc },             { "search_many", test_search_many },
         { "parse_search", test_parse_search },         { "parse_choose", test_parse_choose },
+        { "known_doc", test_known_doc },               { "known_truncation", test_known_truncation },
     };
     if (argc != 2) {
         fprintf(stderr, "usage: %s TEST\n", argv[0]);

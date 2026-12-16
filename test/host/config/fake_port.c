@@ -15,7 +15,7 @@ typedef struct {
     bool used;
     char key[16];
     int type;
-    uint8_t data[512];
+    uint8_t data[2048];   /* the longest value stored: the known speakers (cfg_known.h) */
     size_t len;
 } entry_t;
 

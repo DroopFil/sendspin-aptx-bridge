@@ -53,6 +53,11 @@ extern "C" {
 #define CFG_NVS_KEY_AAC_BR   "aac_br"
 #define CFG_NVS_KEY_SBC      "sbc"
 
+/* The speakers the bridge has had a link with (cfg_known.h): one blob. Not a
+ * setting of the text interface; the single target stays in spk_addr and
+ * spk_name. */
+#define CFG_NVS_KEY_SPK_KNOWN "spk_known"
+
 /* Access key of the application's page, its update port and recovery's
  * write requests: string, 8..63 printable characters. Absent until set
  * (page or "ota key <key>"). */

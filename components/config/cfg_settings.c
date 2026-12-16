@@ -7,6 +7,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "cfg_known.h"
 #include "cfg_nvs_keys.h"
 #include "cfg_port.h"
 #include "cfg_table.h"
@@ -1227,4 +1228,40 @@ const char *cfg_choice_by_key(const char *key, unsigned i)
         return NULL;
     }
     return d->name(d->min + i, NULL, 0);
+}
+
+/* --- Known speakers (cfg_known.h) ------------------------------------------ */
+
+esp_err_t cfg_known_load(cfg_known_list_t *l, uint8_t *buf)
+{
+    memset(l, 0, sizeof(*l));
+    esp_err_t err = ready();
+    if (err != ESP_OK) {
+        return err;
+    }
+    cfg_port_lock();
+    err = cfg_port_get_blob(CFG_NVS_KEY_SPK_KNOWN, buf, CFG_KNOWN_BLOB_LEN);
+    cfg_port_unlock();
+    if (err == ESP_OK && !cfg_known_decode(buf, CFG_KNOWN_BLOB_LEN, l)) {
+        err = ESP_ERR_INVALID_SIZE;
+    } else if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+        err = ESP_ERR_INVALID_SIZE;   /* another length or type */
+    }
+    return err;
+}
+
+esp_err_t cfg_known_store(const cfg_known_list_t *l, uint8_t *buf)
+{
+    esp_err_t err = ready();
+    if (err != ESP_OK) {
+        return err;
+    }
+    cfg_known_encode(l, buf);
+    cfg_port_lock();
+    err = cfg_port_set_blob(CFG_NVS_KEY_SPK_KNOWN, buf, CFG_KNOWN_BLOB_LEN);
+    if (err == ESP_OK) {
+        err = cfg_port_commit();
+    }
+    cfg_port_unlock();
+    return err;
 }

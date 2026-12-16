@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cfg_known.h"
 #include "cfg_settings.h"
 #include "cfg_table.h"
 #include "cfg_values.h"
@@ -1479,7 +1480,7 @@ static void test_audio_format(void)
 
 typedef struct {
     const char *key;
-    char type;          /* 's' string, 'u' u32, 'b' blob */
+    char type;          /* 's' string, 'u' u32, 'b' blob (the address), 'k' blob (the known speakers) */
     uint32_t u;
     const char *s;
 } golden_t;
@@ -1517,7 +1518,48 @@ static const golden_t s_golden[] = {
     { "ap_key", 's', 0, "golden-ap-key" },
     { "aac_br", 'u', 256, NULL },
     { "sbc", 'u', 0x2D12, NULL },          /* dual (2), snr (bit 4), bitpool 45 (bits 8..15) */
+    { "spk_known", 'k', 0, NULL },         /* s_golden_known */
 };
+
+/* The known speakers of the golden store: two entries, the target most
+ * recent, then another speaker with LDAC last and a control driver. The
+ * stored form, record by record; the remaining records are zero. */
+static const uint8_t s_golden_other[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
+static const uint8_t s_golden_known_head[CFG_KNOWN_HDR_LEN + 2 * CFG_KNOWN_REC_LEN] = {
+    0x01, 0x02, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,                   /* version 1, 2 entries, order 7 */
+    0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01, 0x03, 0x00, 0x07, 0x00, 0x00, 0x00,   /* aptX HD, control unknown, order 7 */
+    'G', 'o', 'l', 'd', 'e', 'n', ' ', 'S', 'p', 'e', 'a', 'k', 'e', 'r', 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x04, 0x02, 0x06, 0x00, 0x00, 0x00,   /* LDAC, driver matched, order 6 */
+    'O', 't', 'h', 'e', 'r', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+static void golden_known(cfg_known_list_t *l)
+{
+    memset(l, 0, sizeof(*l));
+    l->order = 5;
+    CHECK(cfg_known_connected(l, s_golden_other, "Other"));   /* order 6 */
+    cfg_known_set_codec(l, s_golden_other, CFG_KNOWN_CODEC_LDAC);
+    cfg_known_set_control(l, s_golden_other, CFG_KNOWN_CTL_MATCHED);
+    CHECK(cfg_known_connected(l, s_golden_addr, "Golden Speaker"));   /* order 7 */
+    cfg_known_set_codec(l, s_golden_addr, CFG_KNOWN_CODEC_APTX_HD);
+}
+
+static bool golden_known_matches(const uint8_t *data, size_t len)
+{
+    if (len != CFG_KNOWN_BLOB_LEN || memcmp(data, s_golden_known_head, sizeof(s_golden_known_head)) != 0) {
+        return false;
+    }
+    for (size_t i = sizeof(s_golden_known_head); i < len; i++) {
+        if (data[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
 #define GOLDEN_N (sizeof(s_golden) / sizeof(s_golden[0]))
 
 static const char *const s_golden_all =
@@ -1529,7 +1571,7 @@ static const char *const s_golden_all =
 
 static bool golden_entry_matches(const golden_t *g, const fake_entry_t *e)
 {
-    if (e->type != g->type) {
+    if (e->type != (g->type == 'k' ? 'b' : g->type)) {
         return false;
     }
     switch (g->type) {
@@ -1540,6 +1582,8 @@ static bool golden_entry_matches(const golden_t *g, const fake_entry_t *e)
         memcpy(&v, e->data, sizeof(v));
         return e->len == sizeof(v) && v == g->u;
     }
+    case 'k':
+        return e->type == 'b' && golden_known_matches(e->data, e->len);
     default:
         return e->len == sizeof(s_golden_addr) && memcmp(e->data, s_golden_addr, e->len) == 0;
     }
@@ -1550,6 +1594,7 @@ static void check_store_golden(const char *const *skip, size_t nskip)
 {
     fake_entry_t e[40];
     unsigned n = fake_dump(e, 40);
+    CHECK(n <= 40);
     size_t want = 0;
     for (size_t i = 0; i < GOLDEN_N; ++i) {
         bool skipped = false;
@@ -1607,6 +1652,10 @@ static void golden_write(void)
     CHECK(cfg_set_ap_key("golden-ap-key") == ESP_OK);
     CHECK(cfg_set_aac_br_kbps(256) == ESP_OK);
     CHECK(cfg_set_sbc(CFG_SBC_PACK(2, 1, 45)) == ESP_OK);
+    cfg_known_list_t l;
+    golden_known(&l);
+    uint8_t buf[CFG_KNOWN_BLOB_LEN];
+    CHECK(cfg_known_store(&l, buf) == ESP_OK);
 }
 
 static void check_getters_golden(void)
@@ -1653,6 +1702,11 @@ static void check_getters_golden(void)
     char all[1024];
     cfg_format_all(all, sizeof(all));
     CHECK_STR(all, s_golden_all);
+    cfg_known_list_t l, want;
+    uint8_t buf[CFG_KNOWN_BLOB_LEN];
+    CHECK(cfg_known_load(&l, buf) == ESP_OK);
+    golden_known(&want);
+    CHECK(memcmp(&l, &want, sizeof(l)) == 0);
 }
 
 /* What the text interface answers, key by key: the canonical text of an
@@ -1768,6 +1822,11 @@ static void test_stored_golden(void)
             fake_put_str(g->key, g->s);
         } else if (g->type == 'u') {
             fake_put_u32(g->key, g->u);
+        } else if (g->type == 'k') {
+            uint8_t blob[CFG_KNOWN_BLOB_LEN];
+            memset(blob, 0, sizeof(blob));
+            memcpy(blob, s_golden_known_head, sizeof(s_golden_known_head));
+            fake_put_blob(g->key, blob, sizeof(blob));
         } else {
             fake_put_blob(g->key, s_golden_addr, sizeof(s_golden_addr));
         }
@@ -1814,6 +1873,182 @@ static void test_stored_golden(void)
             s_failures++;
         }
     }
+    boot_clean();
+}
+
+
+/* --- Known speakers (cfg_known.h) ------------------------------------------ */
+
+static void kaddr(uint8_t a[6], unsigned i)
+{
+    const uint8_t b[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, (uint8_t)(i + 1) };
+    memcpy(a, b, 6);
+}
+
+/* Add, move to the front, no store for the front again, eviction of the least recent. */
+static void test_known_list(void)
+{
+    cfg_known_list_t l;
+    memset(&l, 0, sizeof(l));
+    uint8_t a[6], b[6];
+    kaddr(a, 0);
+    kaddr(b, 1);
+    CHECK(cfg_known_connected(&l, a, "A"));
+    CHECK(l.n == 1 && l.e[0].order == 1 && strcmp(l.e[0].name, "A") == 0);
+    CHECK(!cfg_known_connected(&l, a, NULL));           /* a reconnect of the most recent: no write */
+    CHECK(!cfg_known_connected(&l, a, "A renamed"));    /* a new name: RAM only */
+    CHECK(strcmp(l.e[0].name, "A renamed") == 0 && l.order == 1);
+    CHECK(!cfg_known_connected(&l, a, ""));             /* no name: the old one stays */
+    CHECK(strcmp(l.e[0].name, "A renamed") == 0);
+    CHECK(cfg_known_connected(&l, b, NULL));
+    CHECK(l.n == 2 && memcmp(l.e[0].addr, b, 6) == 0 && l.e[0].name[0] == '\0' && l.e[0].order == 2);
+    CHECK(cfg_known_connected(&l, a, NULL));            /* back to a: the order changes */
+    CHECK(l.n == 2 && memcmp(l.e[0].addr, a, 6) == 0 && l.e[0].order == 3 && memcmp(l.e[1].addr, b, 6) == 0);
+    CHECK(strcmp(l.e[0].name, "A renamed") == 0);
+    /* codec and control: RAM only, for a listed address */
+    cfg_known_set_codec(&l, b, CFG_KNOWN_CODEC_LDAC);
+    cfg_known_set_control(&l, b, CFG_KNOWN_CTL_NONE);
+    cfg_known_set_codec(&l, b, 200);                    /* not a codec: ignored */
+    cfg_known_set_control(&l, b, 9);
+    CHECK(l.e[1].codec == CFG_KNOWN_CODEC_LDAC && l.e[1].control == CFG_KNOWN_CTL_NONE);
+    uint8_t c[6];
+    kaddr(c, 40);
+    cfg_known_set_codec(&l, c, CFG_KNOWN_CODEC_SBC);    /* not listed: nothing */
+    CHECK(cfg_known_find(&l, c) < 0 && l.n == 2);
+    /* not an address */
+    static const uint8_t zero[6];
+    CHECK(!cfg_known_connected(&l, zero, "x") && l.n == 2);
+    CHECK(!cfg_known_connected(&l, NULL, "x") && !cfg_known_connected(NULL, a, "x"));
+
+    /* Full: the least recently connected leaves. */
+    memset(&l, 0, sizeof(l));
+    for (unsigned i = 0; i < CFG_KNOWN_MAX; i++) {
+        kaddr(a, i);
+        CHECK(cfg_known_connected(&l, a, NULL));
+    }
+    CHECK(l.n == CFG_KNOWN_MAX);
+    kaddr(a, 0);
+    CHECK(cfg_known_connected(&l, a, NULL));            /* the oldest becomes the newest */
+    kaddr(a, CFG_KNOWN_MAX);
+    CHECK(cfg_known_connected(&l, a, NULL));            /* a new one: entry 1 (now the oldest) leaves */
+    CHECK(l.n == CFG_KNOWN_MAX);
+    kaddr(b, 1);
+    CHECK(cfg_known_find(&l, b) < 0);
+    kaddr(b, 0);
+    CHECK(cfg_known_find(&l, b) == 1);
+    CHECK(cfg_known_find(&l, a) == 0);
+    for (unsigned i = 1; i < l.n; i++) {
+        CHECK(l.e[i - 1].order > l.e[i].order);
+    }
+    /* A long name is cut at a character boundary. */
+    char longname[100];
+    memset(longname, 'x', sizeof(longname));
+    memcpy(&longname[62], "\xc3\xa9", 2);               /* a two-byte character across the cut */
+    longname[99] = '\0';
+    kaddr(a, 60);
+    CHECK(cfg_known_connected(&l, a, longname));
+    CHECK(strlen(l.e[0].name) == 62);
+    /* The counter's wrap renumbers. */
+    l.order = UINT32_MAX;
+    kaddr(a, 61);
+    CHECK(cfg_known_connected(&l, a, NULL));
+    CHECK(l.e[0].order == l.order && l.order <= CFG_KNOWN_MAX + 1);
+    for (unsigned i = 1; i < l.n; i++) {
+        CHECK(l.e[i - 1].order > l.e[i].order && l.e[i].order >= 1);
+    }
+}
+
+/* The current target becomes the first entry once, and only when it has reached a link. */
+static void test_known_migrate(void)
+{
+    cfg_known_list_t l;
+    memset(&l, 0, sizeof(l));
+    uint8_t a[6];
+    kaddr(a, 3);
+    CHECK(!cfg_known_migrate(&l, false, a, "T", true));   /* no address */
+    CHECK(!cfg_known_migrate(&l, true, a, "T", false));   /* never bonded: never connected */
+    CHECK(l.n == 0);
+    CHECK(cfg_known_migrate(&l, true, a, "T", true));
+    CHECK(l.n == 1 && memcmp(l.e[0].addr, a, 6) == 0 && strcmp(l.e[0].name, "T") == 0);
+    uint8_t b[6];
+    kaddr(b, 4);
+    CHECK(!cfg_known_migrate(&l, true, b, "U", true));    /* a list already there is left alone */
+    CHECK(l.n == 1);
+}
+
+/* The stored form: round trip, bad input, entries out of order or repeated, load and store. */
+static void test_known_stored(void)
+{
+    cfg_known_list_t l, back;
+    memset(&l, 0, sizeof(l));
+    uint8_t a[6];
+    for (unsigned i = 0; i < 4; i++) {
+        kaddr(a, i);
+        char nm[8];
+        snprintf(nm, sizeof(nm), "S%u", i);
+        CHECK(cfg_known_connected(&l, a, nm));
+        cfg_known_set_codec(&l, a, (uint8_t)(i + 1));
+    }
+    uint8_t blob[CFG_KNOWN_BLOB_LEN];
+    cfg_known_encode(&l, blob);
+    CHECK(blob[0] == 1 && blob[1] == 4 && blob[4] == 4);
+    CHECK(cfg_known_decode(blob, sizeof(blob), &back));
+    CHECK(memcmp(&l, &back, sizeof(l)) == 0);
+
+    uint8_t bad[CFG_KNOWN_BLOB_LEN];
+    memcpy(bad, blob, sizeof(bad));
+    bad[0] = 2;
+    CHECK(!cfg_known_decode(bad, sizeof(bad), &back) && back.n == 0);   /* another version */
+    memcpy(bad, blob, sizeof(bad));
+    bad[1] = CFG_KNOWN_MAX + 1;
+    CHECK(!cfg_known_decode(bad, sizeof(bad), &back));
+    CHECK(!cfg_known_decode(blob, sizeof(blob) - 1, &back));
+    CHECK(!cfg_known_decode(NULL, sizeof(blob), &back));
+
+    /* Records out of order, a repeated and an empty address, a name without its NUL, odd codes. */
+    memcpy(bad, blob, sizeof(bad));
+    uint8_t *r0 = &bad[CFG_KNOWN_HDR_LEN], *r1 = r0 + CFG_KNOWN_REC_LEN, *r2 = r1 + CFG_KNOWN_REC_LEN,
+            *r3 = r2 + CFG_KNOWN_REC_LEN;
+    uint8_t tmp[CFG_KNOWN_REC_LEN];
+    memcpy(tmp, r0, sizeof(tmp));
+    memcpy(r0, r3, sizeof(tmp));   /* the oldest first */
+    memcpy(r3, tmp, sizeof(tmp));
+    memcpy(r1, r0, 6);             /* repeats the address of r0 */
+    memset(r2, 0, 6);              /* no address */
+    memset(&r3[12], 'n', CFG_KNOWN_NAME_MAX);
+    r3[6] = 99;
+    r3[7] = 99;
+    bad[4] = 0;                    /* a counter behind the entries */
+    CHECK(cfg_known_decode(bad, sizeof(bad), &back));
+    CHECK(back.n == 2);
+    CHECK(back.e[0].order == 4 && back.e[1].order == 1);
+    CHECK(back.order == 4);
+    CHECK(strlen(back.e[0].name) == CFG_KNOWN_NAME_MAX - 1);
+    CHECK(back.e[0].codec == CFG_KNOWN_CODEC_NONE && back.e[0].control == CFG_KNOWN_CTL_UNKNOWN);
+
+    /* Load and store through the settings' storage. */
+    boot_clean();
+    uint8_t buf[CFG_KNOWN_BLOB_LEN];
+    CHECK(cfg_known_load(&back, buf) == ESP_ERR_NOT_FOUND && back.n == 0);
+    unsigned w = fake_write_count();
+    CHECK(cfg_known_store(&l, buf) == ESP_OK);
+    CHECK(fake_write_count() == w + 1);
+    reboot();
+    CHECK(cfg_known_load(&back, buf) == ESP_OK);
+    CHECK(memcmp(&l, &back, sizeof(l)) == 0);
+    /* The single target is untouched by the list. */
+    uint8_t t[6];
+    CHECK(!cfg_get_speaker_addr(t));
+    fake_put_blob("spk_known", blob, 10);
+    CHECK(cfg_known_load(&back, buf) == ESP_ERR_INVALID_SIZE && back.n == 0);
+    fake_put_str("spk_known", "x");   /* another type reads as absent */
+    CHECK(cfg_known_load(&back, buf) == ESP_ERR_NOT_FOUND && back.n == 0);
+    fake_fail_writes(ESP_FAIL);
+    CHECK(cfg_known_store(&l, buf) != ESP_OK);
+    fake_fail_writes(ESP_OK);
+    cfg_test_forget();
+    CHECK(cfg_known_store(&l, buf) == ESP_ERR_INVALID_STATE);   /* before cfg_init() */
+    CHECK(cfg_known_load(&back, buf) == ESP_ERR_INVALID_STATE);
     boot_clean();
 }
 
@@ -1956,6 +2191,9 @@ static const test_t s_tests[] = {
     { "ap_settings", test_ap_settings },
     { "stored_golden", test_stored_golden },
     { "table_rows", test_table_rows },
+    { "known_list", test_known_list },
+    { "known_migrate", test_known_migrate },
+    { "known_stored", test_known_stored },
 };
 
 int main(int argc, char **argv)

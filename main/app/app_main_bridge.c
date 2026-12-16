@@ -271,6 +271,9 @@ static void on_bt_event(const bt_source_event_t *evt, void *ctx)
         if (evt->state != BT_SOURCE_STATE_CONNECTED && evt->state != BT_SOURCE_STATE_STREAMING) {
             app_msg_t m = { .id = APP_MSG_LINK_DOWN };
             app_post(&m);
+        } else {
+            app_msg_t m = { .id = APP_MSG_LINK_UP };   /* at each start and stop of the stream too: no write then */
+            app_post(&m);
         }
         break;
     case BT_SOURCE_EVT_CODEC:
@@ -487,6 +490,10 @@ static void app_task(void *arg)
                 break;
             case APP_MSG_CODEC:
                 app_offer_on_codec(m.codec, m.rate_hz);
+                app_known_codec(m.codec);
+                break;
+            case APP_MSG_LINK_UP:
+                app_known_link_up();   /* may write NVS: this task's stack is internal */
                 break;
             case APP_MSG_LINK_DOWN:
                 app_offer_on_link_down();
@@ -634,6 +641,7 @@ void app_main(void)
     apply_link_settings();
     ESP_ERROR_CHECK(bt_source_init(&bc));
     ota_health_report(OTA_HEALTH_BT);
+    app_known_start();
     app_offer_after_bt_init(ring_ms, rate, bits, first_offer, &first_n);
 #if CONFIG_SPEAKER_CTL
     /* Registers the console command only; the stack parts start at the first query. */

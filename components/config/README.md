@@ -77,6 +77,28 @@ and setter pair in `cfg_settings.h` / `cfg_settings.c` (the setter calls
 modules in use: the host test `config.stored_golden` pins every name and
 encoding, and a change to it breaks the settings of existing modules.
 
+## Known speakers
+
+`cfg_known.h` keeps the speakers the bridge has had an established audio
+link with, most recent first: address, name as last seen, the order of the
+last connection (a counter, not wall time), the codec last used and whether
+a speaker-control driver matched. A device seen by a search does not enter
+it. The bound is the stack's bonded-device limit (`CONFIG_BT_SMP_MAX_BONDS`,
+15); a new speaker in a full list pushes out the least recently connected
+one. The list is one blob under `spk_known`, written only when an entry is
+added or the order changes; codec, control flag and a new name of the most
+recent entry ride along with the next such write. The single-target
+settings `speaker_addr` and `speaker_name` are separate and unchanged; on
+the first start with nothing stored, the current target becomes the first
+entry if the stack holds a bond for it. The layout is described in the
+header and pinned by `config.stored_golden`; there is no removal yet, and
+one would be a new function on the same layout. A factory reset erases the
+list with every other setting.
+
+The application keeps the list in external RAM (`main/app/app_known.c`) and
+stores it from its own task; the scratch of a read or write is taken from
+internal RAM only for that call.
+
 C symbols use the `cfg_` prefix (settings, console) and `wifi_` (station);
 the plain `config_` prefix is avoided because the Bluetooth controller
 library exports many `config_*` symbols.
@@ -170,3 +192,6 @@ OK ap_key=<set>
 `test/host/config` builds `cfg_values.c` and `cfg_settings.c` with an
 in-memory replacement for `cfg_port_esp.c`, and `cfg_ap_rule.c` alone
 (`config.ap_*`: when the access point starts, stops and returns).
+`config.known_*` covers the list of known speakers: adding, the order,
+eviction, the first-start migration of the target, and the stored form with
+its load and store.

@@ -115,14 +115,27 @@ pairing and the speaker's codecs, and offers a Bluetooth search:
   the body is `{"force":true}`: the inquiry takes air time from the speaker
   link, and the page asks before it sends that.
 - `POST /api/speaker` with `{"addr":"aa:bb:cc:dd:ee:ff"}`, a device of the
-  last search, makes it the target speaker through the setter of the
-  console's `speaker` command (address and the name it reported); the
-  current speaker is replaced, and the page asks first. Choosing the device
-  that already is the target changes nothing. There is no unpairing or
-  factory reset on the page.
+  last search or a known speaker, makes it the target speaker through the
+  setter of the console's `speaker` command (address and the name it
+  reported or was last seen with); the current speaker is replaced, and the
+  page asks first. Choosing the device that already is the target changes
+  nothing. Nothing remembers the previous target: if the new one does not
+  answer, the bridge keeps trying it, and the page says so and points at
+  the list to go back. There is no unpairing or factory reset on the page.
+- `GET /api/speaker/known` lists the speakers the bridge has had a link
+  with, most recent first (`components/config/cfg_known.h`): address, name,
+  last codec, whether a speaker-control driver matched (`"yes"`, `"no"`,
+  `null` not looked at), the order of the last connection, and whether it
+  is the target and has the link now. The page's **Known speakers** part
+  fetches it when the page loads, when the link state changes and after a
+  change, not with the polled state; its **Connect** button posts the
+  address to `POST /api/speaker`, the same path as choosing a searched
+  device, then watches the list for about half a minute and says plainly
+  when the speaker did not answer.
 
   ```sh
   curl -u :<key> http://<device>:8928/api/speaker
+  curl -u :<key> http://<device>:8928/api/speaker/known
   curl -u :<key> -X POST -H 'Content-Type: application/json' -d '{}' http://<device>:8928/api/search
   curl -u :<key> http://<device>:8928/api/search
   ```
