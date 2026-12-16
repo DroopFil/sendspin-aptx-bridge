@@ -35,4 +35,18 @@ menu "Status page (web_ui)"
             setting function as the console's "speaker" command. Its list
             (16 devices) is in external RAM.
 
+    config BRIDGE_WEB_UI_SPEAKER_CTL
+        bool "The speaker's own settings on the page (EQ, volume, battery)"
+        depends on BRIDGE_WEB_UI && SPEAKER_CTL
+        default y
+        help
+            A speaker section on the page: the model, firmware version and
+            battery level the speaker reports over its control channel,
+            and the settings its driver describes (EQ preset, EQ curve,
+            volume), read and written by a short-lived worker task so the
+            page never waits for the radio (GET and POST
+            /api/speaker/ctl). Follows the speaker control channel
+            (SPEAKER_CTL): an image without it answers the endpoints with
+            {"compiled":false} and hides the section.
+
 endmenu

@@ -1,7 +1,8 @@
 /*
  * The bridge application's side of the status page (web_ui.h): what the
  * page shows, read on the server's task, and the speaker search and choice,
- * run on the application task (app_main_bridge.c).
+ * run on the application task (app_main_bridge.c). The speaker's own
+ * settings are in app_spk.c.
  */
 
 #include "sdkconfig.h"
@@ -263,6 +264,10 @@ const web_ui_ops_t app_web_ops = {
     .collect_search = web_collect_search,
     .search = web_search,
     .choose = web_choose,
+#endif
+#if CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
+    .spk_collect = app_spk_collect,
+    .spk_submit = app_spk_submit,
 #endif
 };
 

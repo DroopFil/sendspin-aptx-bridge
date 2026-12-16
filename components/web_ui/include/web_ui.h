@@ -36,6 +36,22 @@
  *   POST /api/speaker    {"addr":".."} makes a device of the last search the
  *                        target speaker
  *
+ * In every image:
+ *
+ *   GET  /api/speaker/ctl  the speaker's own settings and state as its
+ *                        control channel last read them, with the age of
+ *                        each value, the driver's description of each
+ *                        setting and the last write's result;
+ *                        {"compiled":false} without
+ *                        CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
+ *   POST /api/speaker/ctl  {"cap":"eq_preset","value":255}, {"cap":
+ *                        "volume","value":9} or {"cap":"eq_curve","value":
+ *                        [..]} (tenths of a dB): checked against the
+ *                        driver's description and queued for the worker;
+ *                        answered at once (202 accepted, 409 busy, 400
+ *                        invalid, 404 not supported); the result is read by
+ *                        the next GET
+ *
  * POST bodies are JSON with Content-Type application/json, at most
  * WEB_SET_BODY_MAX bytes; answers are {"ok":..,"accepted":..,"msg":".."}.
  *
@@ -81,6 +97,13 @@
 extern "C" {
 #endif
 
+/* Whether a checked speaker write was queued (web_ui_ops_t.spk_submit). */
+typedef enum {
+    WEB_SPK_ACCEPTED = 0,
+    WEB_SPK_BUSY,          /* an earlier write is queued or running */
+    WEB_SPK_NO_WORKER,     /* the worker task could not be created */
+} web_spk_submit_t;
+
 typedef struct {
     /* Fills the figures; on the server's task (external RAM stack): reads
      * only, no flash or NVS. */
@@ -97,6 +120,12 @@ typedef struct {
      * HTTP status and write the answer's text into msg. */
     int (*search)(bool force, char *msg, size_t cap);
     int (*choose)(const uint8_t addr[6], char *msg, size_t cap);
+    /* CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL (both needed). On the server's task;
+     * neither waits for the radio: the last known state, the driver's
+     * description and the last write; and a write already checked against
+     * that description, queued for the worker. */
+    void (*spk_collect)(web_spkctl_t *s);
+    web_spk_submit_t (*spk_submit)(const web_spk_req_t *r);
 } web_ui_ops_t;
 
 #if CONFIG_BRIDGE_WEB_UI

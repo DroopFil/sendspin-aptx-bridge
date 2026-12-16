@@ -265,6 +265,9 @@ static void on_bt_event(const bt_source_event_t *evt, void *ctx)
         speaker_ctl_link_event(evt->state == BT_SOURCE_STATE_CONNECTED ||
                                evt->state == BT_SOURCE_STATE_STREAMING);
 #endif
+#if CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
+        app_spk_link(evt->state == BT_SOURCE_STATE_CONNECTED || evt->state == BT_SOURCE_STATE_STREAMING);
+#endif
         if (evt->state != BT_SOURCE_STATE_CONNECTED && evt->state != BT_SOURCE_STATE_STREAMING) {
             app_msg_t m = { .id = APP_MSG_LINK_DOWN };
             app_post(&m);
@@ -499,6 +502,9 @@ static void app_task(void *arg)
         }
         next += pdMS_TO_TICKS(STATS_PERIOD_MS);
         afh_follow_wifi(false);
+#if CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
+        app_spk_tick();
+#endif
         app_stats_line();
         if (++k % TASKS_EVERY == 0) {
             app_stats_tasks_line();

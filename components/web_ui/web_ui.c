@@ -79,6 +79,9 @@ EXT_RAM_BSS_ATTR static web_config_t s_cfg;
 EXT_RAM_BSS_ATTR static web_speaker_t s_spk;
 EXT_RAM_BSS_ATTR static web_search_t s_search;
 #endif
+#if CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
+EXT_RAM_BSS_ATTR static web_spkctl_t s_spkctl;   /* server task only */
+#endif
 EXT_RAM_BSS_ATTR static job_t s_job;    /* the change handed over */
 EXT_RAM_BSS_ATTR static job_t s_req;    /* the request being parsed; server task only */
 
@@ -485,6 +488,66 @@ static esp_err_t choose_post(httpd_req_t *req)
 }
 #endif
 
+/* --- GET/POST /api/speaker/ctl -------------------------------------------- */
+
+/*
+ * The speaker's own settings. Neither handler waits for the radio: the GET
+ * reads what the speaker component and the application's worker keep in
+ * RAM, the POST checks the value against the driver's description and
+ * queues it for that worker (a single slot), whose result the next GET
+ * shows. Without CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL both answer at once that
+ * the image has no speaker control.
+ */
+static esp_err_t spkctl_get(httpd_req_t *req)
+{
+    GUARD(req);
+#if CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
+    memset(&s_spkctl, 0, sizeof(s_spkctl));
+    s_ops->spk_collect(&s_spkctl);
+    s_spkctl.compiled = true;
+    size_t n = web_json_spkctl(&s_spkctl, s_out, sizeof(s_out));
+    if (n == 0) {
+        return answer(req, 500, "the speaker's settings do not fit the answer buffer");
+    }
+    httpd_resp_set_type(req, "application/json");
+    return send_and_close(req, s_out, n);
+#else
+    static const char off[] = "{\"compiled\":false}";
+    httpd_resp_set_type(req, "application/json");
+    return send_and_close(req, off, sizeof(off) - 1);
+#endif
+}
+
+static esp_err_t spkctl_post(httpd_req_t *req)
+{
+    GUARD(req);
+#if CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
+    size_t got = 0;
+    bool answered;
+    esp_err_t err = read_body(req, s_body, &got, &answered);
+    if (answered) {
+        return err;
+    }
+    memset(&s_spkctl, 0, sizeof(s_spkctl));
+    s_ops->spk_collect(&s_spkctl);
+    web_spk_req_t r;
+    const web_spk_req_result_t pr = web_parse_spk_set(s_body, got, s_spkctl.set, &r);
+    if (pr != WEB_SPK_REQ_OK) {
+        return answer(req, pr == WEB_SPK_REQ_NOT_SETTABLE ? 404 : 400, web_spk_req_text(pr));
+    }
+    switch (s_ops->spk_submit(&r)) {
+    case WEB_SPK_ACCEPTED:
+        return answer(req, 202, "accepted; the speaker's answer follows at GET /api/speaker/ctl");
+    case WEB_SPK_BUSY:
+        return answer(req, 409, "an earlier change of the speaker is still running; try again");
+    default:
+        return answer(req, 503, "the device is busy; try again");
+    }
+#else
+    return answer(req, 404, "this image has no speaker control");
+#endif
+}
+
 /* Hands a change to the application task and answers with its result, or
  * 202 when it takes longer than JOB_WAIT_MS. */
 static esp_err_t submit(httpd_req_t *req, const job_t *job)
@@ -638,6 +701,8 @@ static void register_handlers(void *server)
         { .uri = "/api/wifi", .method = HTTP_POST, .handler = wifi_post },
         { .uri = "/api/key", .method = HTTP_POST, .handler = key_post },
         { .uri = "/api/ap_key", .method = HTTP_POST, .handler = ap_key_post },
+        { .uri = "/api/speaker/ctl", .method = HTTP_GET, .handler = spkctl_get },
+        { .uri = "/api/speaker/ctl", .method = HTTP_POST, .handler = spkctl_post },
 #if CONFIG_BRIDGE_WEB_UI_SEARCH
         { .uri = "/api/speaker", .method = HTTP_GET, .handler = speaker_get },
         { .uri = "/api/search", .method = HTTP_GET, .handler = search_get },
@@ -746,6 +811,11 @@ esp_err_t web_ui_start(const web_ui_ops_t *ops)
     }
 #if CONFIG_BRIDGE_WEB_UI_SEARCH
     if (ops->collect_speaker == NULL || ops->collect_search == NULL || ops->search == NULL || ops->choose == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+#endif
+#if CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
+    if (ops->spk_collect == NULL || ops->spk_submit == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 #endif

@@ -123,6 +123,18 @@ extern const char *const app_aac_carriers[];
 extern const web_ui_ops_t app_web_ops;
 #endif
 
+#if CONFIG_BRIDGE_WEB_UI_SPEAKER_CTL
+/* --- app_spk.c: the status page's speaker section ------------------------------------------ */
+
+/* From the Bluetooth event callback: the speaker link is up (connected or streaming). Short. */
+void app_spk_link(bool up);
+/* From the application task's periodic tick: starts the worker when a query is due. */
+void app_spk_tick(void);
+/* The page's operations (web_ui_ops_t.spk_collect, .spk_submit); server task, no radio wait. */
+void app_spk_collect(web_spkctl_t *s);
+web_spk_submit_t app_spk_submit(const web_spk_req_t *r);
+#endif
+
 /* --- app_console.c: the application's console commands ----------------------------------- */
 
 /* Registers "bt", "probe", "sbctest", "fastaead" (as the image has them) and the "bt" status part. */
