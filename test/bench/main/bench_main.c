@@ -1,5 +1,5 @@
 /*
- * aptX and aptX HD encoder benchmark (gate G1).
+ * aptX and aptX HD encoder benchmark.
  *
  * Encodes generated stereo audio (tones plus noise) in packet-sized pieces
  * on a task pinned to core 1, paced in real time like the stream task. Only
@@ -34,6 +34,10 @@
  *              stream task will see from encoding)
  *   stack_hwm  bench task stack never used, bytes
  *
+ * After the aptX cases each phase runs the LDAC cases (bench_ldac.c), then
+ * the FLAC decoding cases (bench_flac.cpp); both print RESULT lines with
+ * further fields.
+ *
  * Built with BENCH_PROFILE (fast encoder only), each phase also prints a
  * "PROFILE" line: CPU cycles per codeword spent in the QMF analysis, the
  * quantiser and the inverse quantiser / predictor, and the rest (sync,
@@ -45,6 +49,12 @@
 #include <string.h>
 
 #include "aptx16.h"
+#include "bench_cipher.h"
+#include "bench_flac.h"
+#include "bench_ldac.h"
+#if BENCH_AAC
+#include "bench_aac.h"
+#endif
 #if APTX_FAST_PROFILE
 #include "aptx_enc_fast.h"
 #endif
@@ -62,6 +72,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include "board_modem.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "bench";
@@ -251,11 +262,28 @@ static void bench_task(void *arg)
 
 static void run_phase(const char *phase)
 {
+#if BENCH_AAC_ONLY
+    bench_aac_run_phase(phase);
+    return;
+#endif
+#if BENCH_LDAC_ONLY
+    bench_ldac_run_phase(phase);
+    return;
+#endif
     for (size_t i = 0; i < sizeof(s_cases) / sizeof(s_cases[0]); i++) {
         bench_job_t job = { .phase = phase, .c = &s_cases[i], .notify = xTaskGetCurrentTaskHandle() };
         ESP_LOGI(TAG, "phase %s, %s: %d s of audio", phase, s_cases[i].name, PHASE_SECONDS);
         xTaskCreatePinnedToCore(bench_task, "aptx_bench", BENCH_STACK, &job, configMAX_PRIORITIES - 3, NULL, 1);
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    }
+    bench_ldac_run_phase(phase);
+#if BENCH_AAC
+    bench_aac_run_phase(phase);
+#endif
+    bench_flac_run_phase(phase);
+    if (strcmp(phase, "A_radios_off") == 0) {
+        /* interrupts are off for each timed run: not with the radios on */
+        bench_cipher_run_phase(phase);
     }
 }
 
@@ -322,13 +350,51 @@ static void print_task_stats(void)
     printf("Run-time stats since boot (task, time us, %% of total over both cores):\n%s", buf);
 }
 
+/* The modem's probes so far (board option; "not_checked" without it), then
+ * the end marker. */
+static void bench_done(void)
+{
+    bm_history_t h;
+    board_modem_history(&h);
+    printf("modem=%s probes=%u answered=%u\n", board_modem_result_name(h.last), h.probes, h.answered);
+    printf("BENCH DONE\n");
+}
+
 void app_main(void)
 {
-    ESP_LOGI(TAG, "aptX / aptX HD encoder benchmark, %s, %d MHz", BENCH_VARIANT, CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
+    /* As in the bridge, before anything else: a board's cellular modem is
+     * switched off (it survives resets and reflashes in whatever state it
+     * was), and probed again later in the background. */
+    board_modem_start();
+    ESP_LOGI(TAG, "aptX / aptX HD / LDAC encoder benchmark, %s, %d MHz, modem=%s", BENCH_VARIANT,
+             CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, board_modem_result_name(board_modem_result()));
     ESP_LOGI(TAG, "aptx16_encode at %p (%s)", (void *)aptx16_encode,
              esp_ptr_in_iram((void *)aptx16_encode) ? "IRAM" : "flash");
+    bench_ldac_print_info();
+#if BENCH_AAC
+    bench_aac_print_info();
+#endif
+
+#if BENCH_FLAC_STREAM
+    bench_flac_stream_matrix();
+    printf("internal heap free %u, min %u\n",
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    bench_done();
+    return;
+#endif
+
+#if BENCH_CIPHER_ONLY
+    bench_cipher_run_phase("A_radios_off");
+    bench_done();
+    return;
+#endif
 
     run_phase("A_radios_off");
+#if BENCH_LDAC_ONLY || BENCH_AAC_ONLY
+    bench_done();
+    return;
+#endif
 
     radios_start();
     vTaskDelay(pdMS_TO_TICKS(2000));
@@ -339,5 +405,5 @@ void app_main(void)
     printf("internal heap free %u, min %u\n",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    printf("BENCH DONE\n");
+    bench_done();
 }

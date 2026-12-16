@@ -1,0 +1,33 @@
+# Benchmark (BENCH_LDAC_PLACE): the LDAC functions the firmware's audio
+# hot path places in IRAM (components/hot_path/hot_path_audio.lf), so the
+# stage profile measures on top of that placement.
+[sections:bench_ldac_base]
+entries:
+    .text.ldac_enc_encode_s24
+    .literal.ldac_enc_encode_s24
+    .text.ldac_enc_level
+    .literal.ldac_enc_level
+    .text.ldac_enc_level_frame_octets
+    .literal.ldac_enc_level_frame_octets
+    .text.encode_audio_block_b_ldac
+    .literal.encode_audio_block_b_ldac
+    .text.proc_mdct_core_ldac
+    .literal.proc_mdct_core_ldac
+    .text.encode_scale_factor_0_ldac
+    .literal.encode_scale_factor_0_ldac
+    .text.ldac_port_block_a_count
+    .literal.ldac_port_block_a_count
+    .text.pack_scale_factor_0_ldac
+    .literal.pack_scale_factor_0_ldac
+    .text.encode_side_info_ldac
+    .literal.encode_side_info_ldac
+
+[scheme:bench_ldac_base]
+entries:
+    bench_ldac_base -> iram0_text
+
+[mapping:bench_ldac_base]
+archive: libldac.a
+entries:
+    ldac_enc (bench_ldac_base)
+    ldaclib (bench_ldac_base)

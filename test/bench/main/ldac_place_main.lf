@@ -1,0 +1,16 @@
+# Benchmark, BENCH_LDAC_PLACE main (with the small set). The library main
+# body ldaclib_encode, into which the input stage, frame analysis,
+# normalisation, quantisation and packing are inlined.
+[sections:bench_ldac_main]
+entries:
+    .text.ldaclib_encode
+    .literal.ldaclib_encode
+
+[scheme:bench_ldac_main]
+entries:
+    bench_ldac_main -> iram0_text
+
+[mapping:bench_ldac_main]
+archive: libldac.a
+entries:
+    ldaclib (bench_ldac_main)

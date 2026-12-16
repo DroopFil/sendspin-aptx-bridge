@@ -1,0 +1,4 @@
+# The FLAC decoding cases use micro-flac at the version the Sendspin library
+# resolves to in the firmware (dependencies.lock at the repository root).
+dependencies:
+  esphome/micro-flac: "0.3.2"

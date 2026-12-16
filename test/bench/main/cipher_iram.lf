@@ -1,0 +1,17 @@
+# BENCH_CIPHER_IRAM: the per-message cipher code of both implementations in
+# IRAM, the old (libsodium's reference ChaCha20 and the Poly1305 block
+# function) and fastaead's (as CONFIG_FASTAEAD_IRAM would place it).
+[mapping:bench_cipher_iram]
+archive: libesphome__libsodium.a
+entries:
+    chacha20_ref (noflash)
+    poly1305_donna:poly1305_blocks (noflash)
+
+[mapping:bench_cipher_iram_fa]
+archive: libfastaead.a
+entries:
+    fa_chacha_xtensa (noflash)
+    fa_poly1305:fa_poly1305_blocks (noflash)
+    fa_aead:aead_data (noflash)
+    fa_aead:fa_aead_decrypt_st (noflash)
+    fa_chacha:fa_chacha20_blocks (noflash)

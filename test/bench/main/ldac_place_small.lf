@@ -1,0 +1,14 @@
+# Benchmark, BENCH_LDAC_PLACE small (with the base set). The smaller
+# functions a frame runs that stay in flash (search steps, adjustment,
+# stores, frame header, the wrapper frame call).
+[mapping:bench_ldac_small]
+archive: libldac.a
+entries:
+    ldaclib:adjust_remain_bits_ldac (noflash_text)
+    ldaclib:decrease_offset_low_ldac (noflash_text)
+    ldaclib:decrease_offset_high_ldac (noflash_text)
+    ldaclib:increase_offset_low_ldac (noflash_text)
+    ldaclib:increase_qu_low_0_ldac (noflash_text)
+    ldaclib:ldac_port_store_wl (noflash_text)
+    ldaclib:ldaclib_set_frame_header (noflash_text)
+    ldac_enc:encode_frame_in (noflash_text)
