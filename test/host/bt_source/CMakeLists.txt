@@ -47,6 +47,15 @@ foreach(t holds ends stop_releases)
     add_test(NAME bt_source.tx_hold_${t} COMMAND test_bt_tx_hold ${t})
 endforeach()
 
+# The capability probe's pure part (bt_capdec.c): text of raw codec
+# elements, usability, endpoint sets, identity profiles, the sweep plan.
+add_executable(test_bt_capdec test_bt_capdec.c "${FIRMWARE_COMPONENTS_DIR}/bt_source/bt_capdec.c")
+target_include_directories(test_bt_capdec PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")
+target_compile_options(test_bt_capdec PRIVATE -Wall -Wextra -Werror)
+foreach(t kinds sbc_text aac_text vendor_text protect_psc rate_ok choose sets ident plan)
+    add_test(NAME bt_source.capdec_${t} COMMAND test_bt_capdec ${t})
+endforeach()
+
 # Who may free the stream's PCM buffer (bt_pcm_own.h, header only).
 add_executable(test_bt_pcm_own test_bt_pcm_own.c)
 target_include_directories(test_bt_pcm_own PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")

@@ -1,0 +1,8 @@
+# Overlay "btdisc" (development): the Bluetooth stack's application-layer trace at debug
+# level, so that one link the bridge opens logs every endpoint of the
+# speaker's discovery ("peer sep i, in use, seid, media type, tsep") and,
+# for each endpoint the stack examines, its codec type ("getconfig ...
+# codec_type"). The bridge's own list shows only the endpoints the stack
+# kept. Noisy and larger; diagnostic images only, stacked last on any list.
+CONFIG_BT_LOG_APPL_TRACE_LEVEL_DEBUG=y
+CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y

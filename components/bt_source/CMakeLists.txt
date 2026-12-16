@@ -24,6 +24,13 @@ if(CONFIG_BT_SOURCE_LINK_POLICY)
     list(APPEND bt_source_srcs "bt_conn_policy.c" "bt_src_lp.c")
 endif()
 
+# Capability probe (development images): the stack's AVDTP Discover and Get
+# (All) Capabilities requests are wrapped so the raw answers can be read;
+# bt_capwrap.c includes the stack's private headers for that.
+if(CONFIG_BT_SOURCE_CAPPROBE)
+    list(APPEND bt_source_srcs "bt_capprobe.c" "bt_capdec.c" "bt_capwrap.c")
+endif()
+
 idf_component_register(
     SRCS ${bt_source_srcs}
     INCLUDE_DIRS
@@ -60,3 +67,19 @@ target_compile_definitions(${bt_lib} PRIVATE BTA_AV_ROLE=BTA_MASTER_ROLE_ONLY)
 # (called from another object of the stack) wakes a sender task that holds
 # a refused packet.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=btc_a2dp_source_audio_readbuf")
+if(CONFIG_BT_SOURCE_CAPPROBE)
+    idf_component_get_property(bt_dir bt COMPONENT_DIR)
+    idf_component_get_property(bt_priv_inc bt PRIV_INCLUDE_DIRS)
+    idf_component_get_property(bt_inc bt INCLUDE_DIRS)
+    set(capwrap_inc "")
+    foreach(d ${bt_priv_inc} ${bt_inc})
+        if(IS_ABSOLUTE "${d}")
+            list(APPEND capwrap_inc "${d}")
+        else()
+            list(APPEND capwrap_inc "${bt_dir}/${d}")
+        endif()
+    endforeach()
+    set_source_files_properties(bt_capwrap.c PROPERTIES INCLUDE_DIRECTORIES "${capwrap_inc}")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=AVDT_DiscoverReq" "-Wl,--wrap=AVDT_GetCapReq" "-Wl,--wrap=AVDT_GetAllCapReq")
+endif()

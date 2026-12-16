@@ -32,4 +32,17 @@ menu "Bluetooth A2DP source (bt_source)"
             bursts. Without the coexistence policy this option does not
             exist and none of this is done.
 
+    config BT_SOURCE_CAPPROBE
+        bool "Capability probe (console: probe)"
+        default n
+        help
+            Development images: the console command "probe", which shows
+            what a speaker really lists (every stream endpoint and the raw
+            capability octets of each, from the stack's AVDTP requests,
+            wrapped at link time) and sweeps local endpoint sets, base
+            rates and identity profiles (class of device, name, extended
+            inquiry response, Device ID record, endpoint order) over
+            reconnects. Run-time only; nothing is stored. Not for released
+            images: it reaches into the host stack's internals.
+
 endmenu
