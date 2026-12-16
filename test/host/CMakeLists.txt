@@ -137,6 +137,7 @@ add_subdirectory(audio_pipe)
 add_subdirectory(config)
 add_subdirectory(speaker_ctl)
 add_subdirectory(tools)
+add_subdirectory(board_modem)
 
 get_property(_left_out GLOBAL PROPERTY HOST_TESTS_LEFT_OUT)
 if(_left_out)

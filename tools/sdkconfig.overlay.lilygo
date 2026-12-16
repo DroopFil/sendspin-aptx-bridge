@@ -1,0 +1,7 @@
+# Overlay "lilygo" (product variant, board): the LilyGO T-A7670, whose
+# on-board A7670 cellular modem is kept switched off at start-up
+# (components/board_modem). Once powered, the modem survives resets and
+# reflashes and disturbs Wi-Fi and Bluetooth, so every image for this
+# board carries it. Stacks with "rev1" if the board's chip needs it.
+#   idf.py -B build-lilygo-wrover -DOVERLAY=lilygo build
+CONFIG_BRIDGE_BOARD_LILYGO_T_A7670=y

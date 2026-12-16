@@ -1,0 +1,29 @@
+menu "Board"
+
+choice BRIDGE_BOARD
+    prompt "Board"
+    default BRIDGE_BOARD_GENERIC
+    help
+        The board the bridge runs on, for parts of it that need handling
+        beyond the ESP32 module itself.
+
+    config BRIDGE_BOARD_GENERIC
+        bool "Generic ESP32 with PSRAM (WROVER class)"
+        help
+            No board-specific handling; no GPIO is driven.
+
+    config BRIDGE_BOARD_LILYGO_T_A7670
+        bool "LilyGO T-A7670 (ESP32 with an A7670 cellular modem)"
+        help
+            Keeps the on-board modem switched off. Once powered, the modem
+            survives resets and reflashes of the ESP32, and while it runs it
+            transmits next to the 2.4 GHz band and draws current in bursts,
+            which costs Wi-Fi frames and Bluetooth air time. At start-up,
+            before the radios start, its power key and reset lines are held
+            inactive and, if it answers on its UART, it is told to switch its
+            radio off and power down (components/board_modem). Uses GPIO4, 5,
+            25, 26, 27 and 33 and, during start-up, UART1.
+
+endchoice
+
+endmenu
