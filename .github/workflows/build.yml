@@ -1,4 +1,4 @@
-# Host tests, firmware builds, release files and (for v* tags) a GitHub
+# Firmware builds, host tests, release files and (for v* tags) a GitHub
 # Release. The steps live in tools/ci/ so they can be run locally as well.
 name: build
 
@@ -20,19 +20,10 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  host-tests:
-    name: Host tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Build and run test/host (without the benchmark label)
-        run: tools/ci/host-tests.sh build-host-ci
-
   firmware:
     name: Firmware
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -61,7 +52,7 @@ jobs:
       - name: Build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ninja-build flex bison gperf python3-venv libusb-1.0-0
+          sudo apt-get install -y -qq --no-install-recommends ninja-build flex bison gperf python3-venv libusb-1.0-0 ffmpeg
 
       # The ESP-IDF tree (with submodules) and its tools are cached per
       # pinned commit and Python version: a cache hit skips the download and
@@ -86,18 +77,50 @@ jobs:
           key: components-${{ hashFiles('**/idf_component.yml') }}
           restore-keys: components-
 
-      - name: Build bridge, speaker-control overlay, proof of concept and benchmark
+      # The product (revision 3, no board parts), its LilyGO and revision 1
+      # variants, each against the recorded hashes of the closed archives
+      # (stops on a difference) and each with the speaker control channel
+      # but without its development diagnostics; coexnone: the product
+      # against a wrong hash file, which must link the fallback without the
+      # policy's wrappers; the development additions and the benchmark; the
+      # recovery image for both chip revisions.
+      - name: Build the product variants, development images and recovery
         run: |
           . "$IDF_DIR/export.sh" > /dev/null
-          tools/ci/build-firmware.sh bridge spk poc bench
+          tools/ci/build-firmware.sh
           idf.py -B build-wrover size
+          tools/size_report.py --check --baseline build-wrover build-lilygo-wrover build-rev1-wrover
 
+      # The LDAC library is linked only from the frame-level wrapper (no
+      # ldacBT layer, no ABR library), and the log lines the LDAC rate
+      # control reads are still printed by the pinned stack, with the trace
+      # macros bt_logtap.c expects; likewise the Sendspin library's time-sync
+      # lines that ss_sync.c counts, in the version the builds above fetched.
+      - name: LDAC symbol and stack log string checks
+        run: |
+          . "$IDF_DIR/export.sh" > /dev/null
+          cmake --build build-wrover --target ldac_check_symbols
+          tools/ci/check-logtap-strings.sh "$IDF_DIR"
+
+      # The host suite runs here, after the builds above fetched the managed
+      # components it compiles against (the same resolved versions), with
+      # ESP-IDF and its Xtensa compiler in the environment and ffmpeg
+      # installed. --require-all makes a group or case that would be left out
+      # for a missing input fail the job instead of passing without it.
+      - name: Host tests, every group
+        run: |
+          . "$IDF_DIR/export.sh" > /dev/null
+          tools/ci/host-tests.sh --require-all build-host-ci
+
+      # Per product build: the image for a new module (with recovery and
+      # otadata), the application and recovery images and their symbols.
       - name: Package release files
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          . "$IDF_DIR/export.sh" > /dev/null
-          tools/ci/package.sh build-wrover dist "$VERSION"
+          tools/ci/package.sh build-wrover recovery/build-wrover dist "$VERSION"
+          tools/ci/package.sh --variant lilygo build-lilygo-wrover recovery/build-wrover dist "$VERSION"
+          tools/ci/package.sh --variant rev1 build-rev1-wrover recovery/build-rev1-wrover dist "$VERSION"
 
       - name: Upload firmware
         uses: actions/upload-artifact@v7
@@ -109,7 +132,7 @@ jobs:
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [host-tests, firmware]
+    needs: [firmware]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -120,7 +143,7 @@ jobs:
         with:
           name: aptx-bridge-${{ needs.firmware.outputs.version }}
           path: dist
-      # Copies of the two images most people need under names without the
+      # Copies of the images most people need under names without the
       # version, so a fixed link (releases/latest/download/<name>) always
       # points at the newest release.
       - name: Version-free names
@@ -128,9 +151,12 @@ jobs:
           VERSION: ${{ needs.firmware.outputs.version }}
         run: |
           cd dist
-          cp "aptx-bridge-$VERSION-full.bin" aptx-bridge-full.bin
-          cp "aptx-bridge-$VERSION-app.bin" aptx-bridge-app.bin
-          sha256sum aptx-bridge-full.bin aptx-bridge-app.bin >> SHA256SUMS
+          for v in "" -lilygo -rev1; do
+            for k in full app; do
+              cp "aptx-bridge-$VERSION$v-$k.bin" "aptx-bridge$v-$k.bin"
+              sha256sum "aptx-bridge$v-$k.bin" >> SHA256SUMS
+            done
+          done
       - name: Release notes
         env:
           VERSION: ${{ needs.firmware.outputs.version }}
