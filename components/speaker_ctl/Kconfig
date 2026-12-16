@@ -1,29 +1,45 @@
 menu "Speaker control channel (speaker_ctl)"
 
     config SPEAKER_CTL
-        bool "Read speaker settings over the vendor control channel (proof of concept)"
+        bool "Read and change speaker settings over the speaker's control channel"
         depends on BT_CLASSIC_ENABLED
         default n
         select BT_SPP_ENABLED
         select BT_SDP_COMMON_ENABLED
         help
-            Adds the "spk" console command, which opens the speaker's vendor
-            control channel (RFCOMM) next to the A2DP link and reads its
-            settings: EQ preset and custom curve, battery, firmware and
-            more (Soundcore Motion+ protocol, read requests only). Needs the
-            Serial Port Profile and the SDP client of the Bluetooth stack,
-            which this option turns on; they add code and RAM even while the
-            channel is closed, so the normal build leaves it off. Built by the
-            "spk" overlay: idf.py -B build-spk-wrover -DOVERLAY=spk build.
+            Adds the "spk" console command, which reads the settings of
+            speakers the firmware has a driver for (EQ preset and curve,
+            battery, volume, firmware and more) over the speaker's own
+            control channel next to the audio link, and changes those the
+            driver has a write row for (SPEAKER_CTL_WRITE); the status page
+            shows the same with BRIDGE_WEB_UI_SPEAKER_CTL. Needs the Serial
+            Port Profile and the SDP client of the Bluetooth stack, which
+            this option turns on; they add code and some internal RAM even
+            while the channel is closed. On in the product configuration
+            (sdkconfig.defaults). The diagnostics that print raw frames or
+            list service records ("spk raw", "spk listen", "spk sdp", and
+            the channel and driver overrides of "spk info") come only with
+            BRIDGE_DEV_COMMANDS.
+
+    config SPEAKER_CTL_WRITE
+        bool "Compile the drivers' write rows (settings such as the EQ)"
+        depends on SPEAKER_CTL
+        default y
+        help
+            With this option the drivers' write rows are compiled and
+            "spk set" and "spk eq" can change settings, each only with a
+            value inside the bounds the driver describes and confirmed by
+            reading the state back. Without it no write row exists and the
+            sending layer refuses every write: a read-only build.
 
     config SPEAKER_CTL_IDLE_S
-        int "Close the control channel after this many seconds without a query"
+        int "Close the control channel after this many seconds without a query or write"
         depends on SPEAKER_CTL
         range 5 3600
         default 30
         help
-            The RFCOMM channel shares the speaker's radio link with the audio
-            stream. It is opened by a query and closed again after this idle
-            time, so it does not stay open for good.
+            The control channel shares the speaker's radio link with the
+            audio stream. It is opened by a query and closed again after
+            this idle time, so it does not stay open for good.
 
 endmenu

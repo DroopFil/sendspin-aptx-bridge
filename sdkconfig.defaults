@@ -146,7 +146,10 @@ CONFIG_BT_A2DP_SEP_NUM_MAX=3
 CONFIG_CODEC_APTX_HD=y
 CONFIG_BT_AVRCP_ENABLED=y
 CONFIG_BT_AVRCP_CT_COVER_ART_ENABLED=n
-CONFIG_BT_SPP_ENABLED=n
+# The speaker's control channel (components/speaker_ctl): model, battery,
+# EQ and volume on the console and the status page. It selects the Serial
+# Port Profile and the SDP client of the stack.
+CONFIG_SPEAKER_CTL=y
 CONFIG_BT_HFP_ENABLE=n
 # The BTC task's deepest log calls come close to the default stack size.
 CONFIG_BT_BTC_TASK_STACK_SIZE=4096

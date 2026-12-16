@@ -1,13 +1,61 @@
-# Tests for components/speaker_ctl: the protocol part (spk_proto.c), which
-# has no ESP-IDF dependencies. The RFCOMM transport and the console command
-# are target-only.
+# Tests for components/speaker_ctl: the parts without ESP-IDF dependencies.
+# The transport, the service and the console are target-only. Frames are
+# synthetic (fixtures.h), built from docs/SPEAKER_PROTOCOL.md.
+#   test_spk_util           hex output, UUID input
+#   test_spk_frame_mcl      request building with and without a payload,
+#                           frame parsing, stream reassembly, markers from
+#                           the parameters
+#   test_spk_drv_soundcore  the first driver: replies to the uniform state,
+#                           values out of range, unknown fields, unrequested
+#                           frames, a request-reply transcript, the write
+#                           rows byte-exact, their bounds and confirmation
+#   test_spk_link           the sending layer; the gate_* tests prove that
+#                           only rows of a driver's own table are sent, a
+#                           write only from a value inside the row's bounds;
+#                           uniform_interface drives two differently shaped
+#                           equalisers through the same calls
+#   test_spk_link_ro        the same tests in a build without write rows
+#   test_spk_registry       driver choice from the speaker's identity
+#   test_source_rules.py    brand words only in drivers/, one sender, one
+#                           caller of the stack's write
 
-add_executable(test_spk_proto test_spk_proto.c)
-target_link_libraries(test_spk_proto PRIVATE speaker_ctl_host)
-target_compile_options(test_spk_proto PRIVATE -Wall -Wextra -Werror)
-
-foreach(t build_requests refuses_writes parse_device_info short_payload checksum
-          truncated bad_header unknown_frame rx_split_and_joined
-          rx_bad_csum_and_overflow eq_helpers hex)
-    add_test(NAME speaker_ctl.${t} COMMAND test_spk_proto ${t})
+foreach(exe spk_util spk_frame_mcl spk_drv_soundcore spk_link spk_registry)
+    add_executable(test_${exe} test_${exe}.c)
+    target_link_libraries(test_${exe} PRIVATE speaker_ctl_host)
+    target_compile_options(test_${exe} PRIVATE -Wall -Wextra -Werror)
 endforeach()
+add_executable(test_spk_link_ro test_spk_link.c)
+target_link_libraries(test_spk_link_ro PRIVATE speaker_ctl_host_ro)
+target_compile_options(test_spk_link_ro PRIVATE -Wall -Wextra -Werror)
+
+foreach(t hex parse_uuid)
+    add_test(NAME speaker_ctl.${t} COMMAND test_spk_util ${t})
+endforeach()
+
+foreach(t build_requests checksum truncated bad_header unknown_frame
+          rx_split_and_joined rx_bad_csum_and_overflow markers_from_params)
+    add_test(NAME speaker_ctl.${t} COMMAND test_spk_frame_mcl ${t})
+endforeach()
+
+foreach(t parse_device_info short_payload decode_out_of_range eq_helpers explain
+          ignores_unrequested transcript encode_writes write_bounds presets_described
+          confirm_by_readback sum_variant_reads_only)
+    add_test(NAME speaker_ctl.${t} COMMAND test_spk_drv_soundcore ${t})
+endforeach()
+
+foreach(t gate_table_rows gate_forged_rows gate_out_of_range driver_without_writes plan caps
+          send_errors setting_check_and_compare uniform_interface)
+    add_test(NAME speaker_ctl.${t} COMMAND test_spk_link ${t})
+    add_test(NAME speaker_ctl.readonly.${t} COMMAND test_spk_link_ro ${t})
+endforeach()
+
+foreach(t match_uuid match_did match_name_prefix all_criteria_must_hold first_match_wins
+          empty_rule_never_matches unknown_gives_none by_name real_list)
+    add_test(NAME speaker_ctl.${t} COMMAND test_spk_registry ${t})
+endforeach()
+
+# Source rules: brand words only in the driver directory, the transport's
+# send only in the gate, the stack's write only in the transport.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME speaker_ctl.source_rules
+         COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/test_source_rules.py" "${FIRMWARE_ROOT}")

@@ -168,13 +168,33 @@ target_include_directories(config_host PUBLIC
 target_compile_definitions(config_host PUBLIC CFG_HOST_TEST)
 target_compile_options(config_host PRIVATE -Wall -Wextra -Werror)
 
-# components/speaker_ctl: the protocol part only (frame building, parsing,
-# decoding); the RFCOMM transport is target-only.
+# components/speaker_ctl: the parts without ESP-IDF dependencies (text
+# helpers, frame codec, sending layer, registry, drivers), with and without
+# write rows; the transport, the service and the console are target-only.
 add_library(speaker_ctl_host STATIC
-    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_proto.c")
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_util.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_frame_mcl.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_link.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_registry.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_drv_soundcore.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_driver_list.c")
 target_include_directories(speaker_ctl_host PUBLIC
-    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/include")
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/include"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl")
 target_compile_options(speaker_ctl_host PRIVATE -Wall -Wextra -Werror)
+# The same files in a build without write rows (CONFIG_SPEAKER_CTL_WRITE off).
+add_library(speaker_ctl_host_ro STATIC
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_util.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_frame_mcl.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_link.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/spk_registry.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_drv_soundcore.c"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/drivers/spk_driver_list.c")
+target_include_directories(speaker_ctl_host_ro PUBLIC
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl/include"
+    "${FIRMWARE_COMPONENTS_DIR}/speaker_ctl")
+target_compile_definitions(speaker_ctl_host_ro PUBLIC SPK_WRITE=0)
+target_compile_options(speaker_ctl_host_ro PRIVATE -Wall -Wextra -Werror)
 
 # components/ldac: the vendored library's encoder layer (libldac/src/ldaclib.c,
 # a unity file) and the frame-level wrapper, in the variants the component
