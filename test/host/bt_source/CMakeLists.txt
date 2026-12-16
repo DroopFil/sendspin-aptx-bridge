@@ -31,6 +31,22 @@ foreach(t start_max start_in_force start_fragmented start_fixed start_low_level 
     add_test(NAME bt_source.pcm_place_${t} COMMAND test_bt_pcm_place ${t})
 endforeach()
 
+# The wait before a refused stream suspend is asked for again (bt_media_retry.h, header only).
+add_executable(test_bt_media_retry test_bt_media_retry.c)
+target_include_directories(test_bt_media_retry PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")
+target_compile_options(test_bt_media_retry PRIVATE -Wall -Wextra -Werror)
+foreach(t first_waits backoff bounded)
+    add_test(NAME bt_source.media_retry_${t} COMMAND test_bt_media_retry ${t})
+endforeach()
+
+# When the sender stops holding a refused packet (bt_tx_hold.h, header only).
+add_executable(test_bt_tx_hold test_bt_tx_hold.c)
+target_include_directories(test_bt_tx_hold PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")
+target_compile_options(test_bt_tx_hold PRIVATE -Wall -Wextra -Werror)
+foreach(t holds ends stop_releases)
+    add_test(NAME bt_source.tx_hold_${t} COMMAND test_bt_tx_hold ${t})
+endforeach()
+
 # Who may free the stream's PCM buffer (bt_pcm_own.h, header only).
 add_executable(test_bt_pcm_own test_bt_pcm_own.c)
 target_include_directories(test_bt_pcm_own PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")
