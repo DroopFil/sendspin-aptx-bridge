@@ -31,6 +31,10 @@ if(CONFIG_BT_SOURCE_CAPPROBE)
     list(APPEND bt_source_srcs "bt_capprobe.c" "bt_capdec.c" "bt_capwrap.c")
 endif()
 
+if(CONFIG_BT_SOURCE_SBC_SELFTEST)
+    list(APPEND bt_source_srcs "bt_sbctest.c")
+endif()
+
 idf_component_register(
     SRCS ${bt_source_srcs}
     INCLUDE_DIRS

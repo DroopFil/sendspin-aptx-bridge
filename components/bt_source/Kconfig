@@ -45,4 +45,15 @@ menu "Bluetooth A2DP source (bt_source)"
             reconnects. Run-time only; nothing is stored. Not for released
             images: it reaches into the host stack's internals.
 
+    config BT_SOURCE_SBC_SELFTEST
+        bool "SBC bitstream self-test and live packet capture (console: sbctest)"
+        default n
+        help
+            Development images: the console command "sbctest", which encodes
+            a fixed test vector through the stream's SBC path and prints the
+            frame length, a CRC-32 and the first frames, and keeps copies of
+            the next few live media packets for printing. Buffers come from
+            external RAM while used; nothing is stored. Not for released
+            images.
+
 endmenu
