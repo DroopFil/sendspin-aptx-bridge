@@ -1,0 +1,101 @@
+Subject: Round the per-band scalefactors without library calls
+
+Every coded band of every pass rounded two values with lrintf, and every
+mid/side band took fminf. On a small processor without instructions for
+them each is a library call of about a hundred cycles, a few hundred calls
+a frame.
+
+The rounding now adds and subtracts 1.5 * 2^23 below 2^22 in magnitude,
+where the addition itself rounds to the nearest integer, ties to even, as
+lrintf does in the default rounding mode; larger and non-finite values,
+and compilers that evaluate float expressions in a wider type, keep the
+call. The minimum is a comparison that returns what fminf returns for
+these operands. The bitstream is unchanged.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/quantize.c | 33 ++++++++++++++++++++++++++++-----
+ 1 file changed, 28 insertions(+), 5 deletions(-)
+
+diff --git a/libfaac/quantize.c b/libfaac/quantize.c
+index f7715d4..56f25e8 100644
+--- a/libfaac/quantize.c
++++ b/libfaac/quantize.c
+@@ -13,6 +13,7 @@
+  * Lesser General Public License for more details.
+  */
+ 
++#include <float.h>
+ #include <limits.h>
+ #include <assert.h>
+ #include <math.h>
+@@ -361,7 +362,10 @@ static float measure_band_energy(const CoderInfo * __restrict ci, const float *
+         float ms = ci->msEl[gnum * ci->sfbn + sfb];
+         if (ms > 0.0f && sum >= silence * (float)(gsize * len))
+         {
+-            float ref = 0.5f * fminf(ms, ci->msPeer[gnum * ci->sfbn + sfb]);
++            /* fminf without the call: ms is positive, and a NaN peer gives
++             * ms, as fminf does. */
++            float peer = ci->msPeer[gnum * ci->sfbn + sfb];
++            float ref = 0.5f * ((peer < ms) ? peer : ms);
+             if (sum > 0.0f)
+                 peak *= ref / sum;
+             sum = ref;
+@@ -417,6 +421,25 @@ static inline float q_log2_core(float x)
+     return (float)e + p;
+ }
+ 
++/* lrintf for the per-band scalefactor arithmetic without the library call
++ * it is on small processors. Below 2^22 in magnitude, adding 1.5 * 2^23
++ * leaves a float whose last place is one, so the addition itself rounds to
++ * the nearest integer, ties to even, as lrintf does in the default rounding
++ * mode, and the subtraction is exact. Larger and non-finite arguments, and
++ * compilers that evaluate float expressions in a wider type, keep the
++ * library call. */
++static inline int q_lrintf(float x)
++{
++#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
++    if (fabsf(x) < 4194304.0f)
++    {
++        float r = (x + 12582912.0f) - 12582912.0f;
++        return (int)r;
++    }
++#endif
++    return (int)lrintf(x);
++}
++
+ static inline float q_log10f(float x)
+ {
+     if (!q_normal_positive(x))
+@@ -664,7 +687,7 @@ static int smoothed_sfac(int want, int prev, int next, int sf_bias, int smooth)
+         if (prev != INT_MIN) { sum += prev; cnt++; }
+         if (next != INT_MIN) { sum += next; cnt++; }
+         if (cnt)
+-            sfac += lrintf(masking_model.sf_smooth * ((float)want - div_count((float)sum, cnt)));
++            sfac += q_lrintf(masking_model.sf_smooth * ((float)want - div_count((float)sum, cnt)));
+         /* smoothing must not turn a coded band into a zero band */
+         if (SF_OFFSET - sfac < SF_MIN)
+             sfac = SF_OFFSET - SF_MIN;
+@@ -823,18 +846,18 @@ static void assign_band_codebooks(CoderInfo * __restrict ci, const float * __res
+                 ci->msUsed[band] = 0;
+                 sf_enrg_avg = q_log10f(div_count(ci->msEl[band], gsize)) * SF_STEP_ENRG;
+                 r->book[band] = HCB_PNS;
+-                r->sf[band] += lrintf(q_log10f(div_count(r->msEl[band], gsize)) * SF_STEP_ENRG);
++                r->sf[band] += q_lrintf(q_log10f(div_count(r->msEl[band], gsize)) * SF_STEP_ENRG);
+             }
+             ci->book[band] = HCB_PNS;
+ #ifdef FAAC_STATS
+             g_faacStats.pnsBands++;
+ #endif
+-            ci->sf[band] += lrintf(sf_enrg_avg);
++            ci->sf[band] += q_lrintf(sf_enrg_avg);
+             continue;
+         }
+ 
+         float log10_w_sf = (width < 128) ? log10_width_sf_lut[width] : log10f((float)width) * SF_STEP_ENRG;
+-        int sfac = lrintf(q_log10f(target[sb]) * sfstep - sf_enrg_avg + log10_w_sf);
++        int sfac = q_lrintf(q_log10f(target[sb]) * sfstep - sf_enrg_avg + log10_w_sf);
+         if (SF_OFFSET - sfac < SF_MIN)
+         {
+             ci->book[band] = HCB_ZERO;

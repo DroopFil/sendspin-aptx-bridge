@@ -1,0 +1,204 @@
+Subject: Take per-band constants and counted divisions out of the band
+ loops
+
+Every band of every pass divided by its group's window count, by the
+number of neighbouring scalefactors, and twice more for the treble
+roll-off and the tilt, which depend on the band edges and the
+configuration only. On a processor without a hardware divider each
+division is a library call, so a frame paid several hundred of them, and
+short-window frames with many groups the most.
+
+The roll-off and tilt factor of each band is now computed once when the
+encoder is configured, with the same expressions, and a division by a
+count that is a power of two is a multiplication by its reciprocal, which
+rounds the same exact quotient. Other counts keep the division. The
+bitstream is unchanged.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/frame.c    |  1 +
+ libfaac/quantize.c | 70 +++++++++++++++++++++++++++++++++++-----------
+ libfaac/quantize.h |  7 +++++
+ 3 files changed, 62 insertions(+), 16 deletions(-)
+
+diff --git a/libfaac/frame.c b/libfaac/frame.c
+index 5f0fbf8..9d8176c 100644
+--- a/libfaac/frame.c
++++ b/libfaac/frame.c
+@@ -409,6 +409,7 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
+         QuantizeConfigureMask(&hEncoder->aacquantCfg, hEncoder->sampleRate,
+                               hEncoder->config.bitRate, hEncoder->numChannels,
+                               IsSBR(hEncoder->config.aacObjectType));
++        QuantizeConfigureBands(&hEncoder->aacquantCfg, hEncoder->sfbOffsetLong, hEncoder->sfbOffsetShort);
+         StereoConfigure(&hEncoder->stereoCfg, (JointMode)hEncoder->config.jointmode, hEncoder->sampleRate,
+                         hEncoder->config.bitRate,
+                         CoreChannels(hEncoder->config.aacObjectType, hEncoder->numChannels),
+diff --git a/libfaac/quantize.c b/libfaac/quantize.c
+index 782cf4f..f7715d4 100644
+--- a/libfaac/quantize.c
++++ b/libfaac/quantize.c
+@@ -283,6 +283,22 @@ typedef struct
+     float peak_energy; /* mean of the per-window peak energies */
+ } BandEnergy;
+ 
++/* x / n for a window or neighbour count n (1 to 8). Dividing by a power of
++ * two and multiplying by its reciprocal round the same exact quotient, so
++ * those counts take the multiplication; the others keep the division. On a
++ * processor without a hardware divider the division is a library call. */
++static inline float div_count(float x, int n)
++{
++    switch (n)
++    {
++    case 1: return x;
++    case 2: return x * 0.5f;
++    case 4: return x * 0.25f;
++    case 8: return x * 0.125f;
++    default: return x / (float)n;
++    }
++}
++
+ static float silence_energy(const CoderInfo *ci)
+ {
+     int len = (ci->block_type == ONLY_SHORT_WINDOW) ? BLOCK_LEN_SHORT : BLOCK_LEN_LONG;
+@@ -337,7 +353,7 @@ static float measure_band_energy(const CoderInfo * __restrict ci, const float *
+              * tie the tonal term to the grouping decision instead of the signal. */
+             peak += wpeak;
+         }
+-        peak /= (float)gsize;
++        peak = div_count(peak, gsize);
+ 
+         /* An M/S band is coded against half its weaker channel's L/R level;
+          * its own level would code the side as finely as the mid. A half
+@@ -494,12 +510,41 @@ static float treble_rolloff(int lo, int hi, float slope_per_line)
+     return 10.0f / (1.0f + (float)(lo + hi) * slope_per_line);
+ }
+ 
++/* The treble roll-off and the tilt depend on the band edges and the
++ * configuration only, so each band's factor is computed once here, with the
++ * expressions the masking targets used per band and pass, two divisions and
++ * a knot search a band. */
++static void band_shape(AACQuantCfg *cfg, const int *offset, int nsfb, int block_len, float *out)
++{
++    float inv_block_len = 1.0f / (float)block_len;
++    float slope_per_line = cfg->treble_slope * inv_block_len;
++    int sfb;
++
++    for (sfb = 0; sfb < nsfb; sfb++)
++    {
++        int lo = offset[sfb], hi = offset[sfb + 1];
++        if (cfg->mask_tuned)
++        {
++            float center = (float)(lo + hi);
++            float tilt = tilt_gain(0.5f * center * (cfg->tilt_nyquist_khz * inv_block_len));
++            out[sfb] = treble_rolloff(lo, hi, slope_per_line) * tilt;
++        }
++        else
++            out[sfb] = treble_rolloff(lo, hi, slope_per_line);
++    }
++}
++
++void QuantizeConfigureBands(AACQuantCfg *cfg, const int *sfbOffsetLong, const int *sfbOffsetShort)
++{
++    band_shape(cfg, sfbOffsetLong, cfg->max_cbl, BLOCK_LEN_LONG, cfg->band_shape_long);
++    band_shape(cfg, sfbOffsetShort, cfg->max_cbs, BLOCK_LEN_SHORT, cfg->band_shape_short);
++}
++
+ /* Targets before the quality factor, which BlocQuant applies per pass. */
+ static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int group_start,
+                                     const AACQuantCfg * __restrict cfg, const BandEnergy * __restrict be, float group_total,
+                                     float * __restrict target_out)
+ {
+-    const float treble_slope = cfg->treble_slope;
+     const float avg_weight = cfg->avg_weight;
+     const float loud_exp = cfg->loud_exponent;
+     int gsize = ci->groups.len[gnum];
+@@ -531,7 +576,7 @@ static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int grou
+ 
+     int block_len = (ci->block_type == ONLY_SHORT_WINDOW) ? BLOCK_LEN_SHORT : BLOCK_LEN_LONG;
+     float inv_block_len = 1.0f / (float)block_len;
+-    float slope_per_line = treble_slope * inv_block_len;
++    const float *shape = (ci->block_type == ONLY_SHORT_WINDOW) ? cfg->band_shape_short : cfg->band_shape_long;
+ 
+     for (sfb = 0; sfb < ci->sfbn; sfb++)
+     {
+@@ -542,7 +587,7 @@ static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int grou
+         /* avg and ref are both group totals, so their ratio is independent of
+          * group size. peak is a single window's energy, so it needs a
+          * single-window reference; otherwise the tonal term decays as 1/gsize. */
+-        float ref_win = ref / (float)gsize;
++        float ref_win = div_count(ref, gsize);
+         float target;
+ 
+         // floor before pow(): formula is monotonic, so this floors the output too
+@@ -551,14 +596,7 @@ static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int grou
+ 
+         target = avg_weight * loudness(avg / ref, loud_exp)
+                + (1.0f - avg_weight) * masking_model.peak_weight * loudness(peak / ref_win, loud_exp);
+-        if (cfg->mask_tuned)
+-        {
+-            float center = (float)(lo + hi);
+-            float tilt = tilt_gain(0.5f * center * (cfg->tilt_nyquist_khz * inv_block_len));
+-            target *= treble_rolloff(lo, hi, slope_per_line) * tilt;
+-        }
+-        else
+-            target *= treble_rolloff(lo, hi, slope_per_line);
++        target *= shape[sfb];
+         if (ci->block_type == ONLY_SHORT_WINDOW)
+             target *= group_gain;
+         /* A band this far under the frame is masked by it; the floors above
+@@ -626,7 +664,7 @@ static int smoothed_sfac(int want, int prev, int next, int sf_bias, int smooth)
+         if (prev != INT_MIN) { sum += prev; cnt++; }
+         if (next != INT_MIN) { sum += next; cnt++; }
+         if (cnt)
+-            sfac += lrintf(masking_model.sf_smooth * ((float)want - (float)sum / (float)cnt));
++            sfac += lrintf(masking_model.sf_smooth * ((float)want - div_count((float)sum, cnt)));
+         /* smoothing must not turn a coded band into a zero band */
+         if (SF_OFFSET - sfac < SF_MIN)
+             sfac = SF_OFFSET - SF_MIN;
+@@ -755,7 +793,7 @@ static void assign_band_codebooks(CoderInfo * __restrict ci, const float * __res
+             ci->book[band] = HCB_ZERO;
+             continue;
+         }
+-        float avg_per_window = be[sb].sum / (float)gsize;
++        float avg_per_window = div_count(be[sb].sum, gsize);
+         if (avg_per_window < silence * width)
+         {
+             ci->book[band] = HCB_ZERO;
+@@ -783,9 +821,9 @@ static void assign_band_codebooks(CoderInfo * __restrict ci, const float * __res
+                     continue;
+                 }
+                 ci->msUsed[band] = 0;
+-                sf_enrg_avg = q_log10f(ci->msEl[band] / (float)gsize) * SF_STEP_ENRG;
++                sf_enrg_avg = q_log10f(div_count(ci->msEl[band], gsize)) * SF_STEP_ENRG;
+                 r->book[band] = HCB_PNS;
+-                r->sf[band] += lrintf(q_log10f(r->msEl[band] / (float)gsize) * SF_STEP_ENRG);
++                r->sf[band] += lrintf(q_log10f(div_count(r->msEl[band], gsize)) * SF_STEP_ENRG);
+             }
+             ci->book[band] = HCB_PNS;
+ #ifdef FAAC_STATS
+diff --git a/libfaac/quantize.h b/libfaac/quantize.h
+index 19dfe20..d9bb767 100644
+--- a/libfaac/quantize.h
++++ b/libfaac/quantize.h
+@@ -41,6 +41,10 @@ typedef struct
+     /* HE below the tuned profile's reach, at a set rate, takes the onset gain
+      * to the power 3/4. */
+     int onset_soften;
++    /* Per band: treble roll-off times tilt, set by QuantizeConfigureBands()
++     * up to max_cbl and max_cbs. */
++    float band_shape_long[NSFB_LONG];
++    float band_shape_short[NSFB_SHORT];
+ } AACQuantCfg;
+ 
+ /* Rounding bias for the x^(3/4) quantization: 0.4054f minimizes average
+@@ -58,6 +62,9 @@ enum {
+     MINQUAL = 1,
+ };
+ 
++/* After CalcBW() and QuantizeConfigureMask(): the per-band factors of the
++ * masking targets. */
++void QuantizeConfigureBands(AACQuantCfg *cfg, const int *sfbOffsetLong, const int *sfbOffsetShort);
+ void ResetCoderSections(CoderInfo *coderInfo);
+ int BlocQuant(CoderInfo *coderInfo, float *xr, AACQuantCfg *aacquantCfg);
+ void CalcBW(unsigned *bw, int rate, SR_INFO *sr, AACQuantCfg *aacquantCfg,

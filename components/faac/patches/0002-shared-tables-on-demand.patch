@@ -1,0 +1,355 @@
+Subject: Shared tables in one block, built by the first handle and
+ freed with the last
+
+The windows, the MDCT and FFT twiddles and the gain and log tables (about
+20 KB of float tables) are static arrays, built at the first open and kept
+for the life of the process. A process that encodes only now and then
+holds them all the time, in whatever memory its static data lives in.
+
+The tables now live in one AllocTable block. The first open builds them,
+the last close frees them; a lock keeps the count right when handles are
+opened from several threads. faacEncTablesAcquire() and
+faacEncTablesRelease() let a caller that closes and reopens an encoder
+keep the tables meanwhile, so they are not built again. fft_init() keeps
+its static store for callers that never free the tables (the decoder);
+fft_init_tables() builds them in caller memory. Same table values, same
+bitstream.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ common/atomic.h         | 34 ++++++++++++++++++++++
+ common/fft.c            | 18 +++++++++++-
+ common/fft.h            |  6 ++++
+ libfaac/faac_internal.h |  8 ++++++
+ libfaac/filtbank.c      | 22 ++++++++++----
+ libfaac/filtbank.h      |  6 ++--
+ libfaac/frame.c         | 63 +++++++++++++++++++++++++++++++++++------
+ libfaac/quantize.c      | 17 +++++++++--
+ libfaac/quantize.h      |  5 +++-
+ 9 files changed, 158 insertions(+), 21 deletions(-)
+
+diff --git a/common/atomic.h b/common/atomic.h
+index 0f00790..76c6b03 100644
+--- a/common/atomic.h
++++ b/common/atomic.h
+@@ -52,6 +52,40 @@ typedef int faac_once_t;
+ #define faac_once_claim(p)   (*(p) == 0 ? (*(p) = 1) : 0)
+ #endif
+ 
++/* A short lock, for state that is built and torn down more than once (the
++ * encoder's shared tables follow the handles that use them). */
++#if !defined(__STDC_NO_ATOMICS__) && defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
++typedef atomic_flag faac_lock_t;
++#define FAAC_LOCK_INIT ATOMIC_FLAG_INIT
++static inline void faac_lock(faac_lock_t *l)
++{
++    while (atomic_flag_test_and_set_explicit(l, memory_order_acquire))
++        ;
++}
++static inline void faac_unlock(faac_lock_t *l)
++{
++    atomic_flag_clear_explicit(l, memory_order_release);
++}
++#elif defined(_MSC_VER)
++typedef long faac_lock_t;
++#define FAAC_LOCK_INIT 0
++static inline void faac_lock(faac_lock_t *l)
++{
++    while (_InterlockedCompareExchange(l, 1, 0) != 0)
++        ;
++}
++static inline void faac_unlock(faac_lock_t *l)
++{
++    _InterlockedExchange(l, 0);
++}
++#else
++/* No atomics on this toolchain: concurrent opens need caller serialization. */
++typedef int faac_lock_t;
++#define FAAC_LOCK_INIT 0
++static inline void faac_lock(faac_lock_t *l) { *l = 1; }
++static inline void faac_unlock(faac_lock_t *l) { *l = 0; }
++#endif
++
+ static inline void faac_once_run(faac_once_t *state, void (*init)(void))
+ {
+     if (faac_once_load(state) == 2)
+diff --git a/common/fft.c b/common/fft.c
+index 41b378e..ac76c73 100644
+--- a/common/fft.c
++++ b/common/fft.c
+@@ -46,9 +46,24 @@
+ #define TW_OFFSET(logm) (6 * ((logm) == FFT_LOGM_SHORT ? 0 : TW_SHORT))
+ #endif
+ 
+-static fftfloat twiddles[6 * (TW_5 + TW_SHORT + TW_LONG)];
++#define TW_LEN (6 * (TW_5 + TW_SHORT + TW_LONG))
+ 
++static fftfloat *twiddles;
++
++unsigned int fft_table_len(void)
++{
++    return TW_LEN;
++}
++
++/* For a caller that builds the tables once per process and never frees them. */
+ void fft_init(void)
++{
++    static fftfloat twiddle_store[TW_LEN];
++
++    fft_init_tables(twiddle_store);
++}
++
++void fft_init_tables(fftfloat *store)
+ {
+ #ifndef FAAD_DISABLE_DAB
+     static const unsigned char logms[3] = { FFT_LOGM_5, FFT_LOGM_SHORT, FFT_LOGM_LONG };
+@@ -59,6 +74,7 @@ void fft_init(void)
+ #endif
+     int t;
+ 
++    twiddles = store;
+     for (t = 0; t < num_logms; t++)
+     {
+         int logm = logms[t];
+diff --git a/common/fft.h b/common/fft.h
+index 90af239..b9073e3 100644
+--- a/common/fft.h
++++ b/common/fft.h
+@@ -39,6 +39,12 @@ typedef float fftfloat;
+ 
+ /* Builds the process-wide twiddle tables; the caller runs it exactly once. */
+ void fft_init(void);
++/* The same tables in fft_table_len() floats the caller provides and keeps
++ * until it no longer calls fft(); it may build them again after freeing them. */
++#define fft_init_tables COMMON_CAT(COMMON_PREFIX, fft_init_tables)
++#define fft_table_len COMMON_CAT(COMMON_PREFIX, fft_table_len)
++unsigned int fft_table_len(void);
++void fft_init_tables(fftfloat *store);
+ 
+ /* Complex FFT of x into y, natural order; x is used as scratch. */
+ void fft(float * restrict x, float * restrict y, int logm);
+diff --git a/libfaac/faac_internal.h b/libfaac/faac_internal.h
+index 35ad5c4..8456254 100644
+--- a/libfaac/faac_internal.h
++++ b/libfaac/faac_internal.h
+@@ -122,4 +122,12 @@ int  faacEncEncode(faacEncHandle hEncoder, int32_t *inputBuffer, unsigned int sa
+                    unsigned char *outputBuffer, unsigned int bufferSize);
+ int  faacEncClose(faacEncHandle hEncoder);
+ 
++/* The tables every handle shares: built by the first acquire, freed by the
++ * last release. Every open acquires and every close releases; a caller that
++ * closes and opens again in a row may hold its own reference across both, so
++ * the tables are not built twice. Acquire returns 0 when the allocation
++ * fails. */
++int  faacEncTablesAcquire(void);
++void faacEncTablesRelease(void);
++
+ #endif /* FAAC_INTERNAL_H */
+diff --git a/libfaac/filtbank.c b/libfaac/filtbank.c
+index 0c9a1cc..ad086b9 100644
+--- a/libfaac/filtbank.c
++++ b/libfaac/filtbank.c
+@@ -31,10 +31,17 @@
+  * long slopes sit in one array indexed by ics_info window_shape, so picking a
+  * window is address arithmetic, not a pointer select the compiler would unswitch
+  * the windowing loops on. */
+-static float window_long[2][BLOCK_LEN_LONG];
+-static float sin_window_short[BLOCK_LEN_SHORT];
+-static fftfloat mdct_cos[FFT_TBL_LEN];
+-static fftfloat mdct_sin[FFT_TBL_LEN];
++static float (*window_long)[BLOCK_LEN_LONG];
++static float *sin_window_short;
++static fftfloat *mdct_cos;
++static fftfloat *mdct_sin;
++
++#define FILTERBANK_TABLE_LEN (2 * BLOCK_LEN_LONG + BLOCK_LEN_SHORT + 2 * FFT_TBL_LEN)
++
++unsigned int FilterBankTableLen(void)
++{
++    return FILTERBANK_TABLE_LEN;
++}
+ 
+ /* Kaiser-Bessel-derived window, alpha 4, rising half, ISO/IEC 14496-3
+  * 4.6.11.3.2: the cumulative Kaiser kernel, normalized, under a square root.
+@@ -66,11 +73,16 @@ static void kbd_window(float *w, int n)
+     }
+ }
+ 
+-void FilterBankTablesInit(void)
++void FilterBankTablesInit(float *store)
+ {
+     static const unsigned char logms[2] = { FFT_LOGM_SHORT, FFT_LOGM_LONG };
+     int t;
+ 
++    window_long = (float (*)[BLOCK_LEN_LONG])store;
++    sin_window_short = store + 2 * BLOCK_LEN_LONG;
++    mdct_cos = sin_window_short + BLOCK_LEN_SHORT;
++    mdct_sin = mdct_cos + FFT_TBL_LEN;
++
+     /* One loop body for both sizes: two constant-argument calls would be
+      * cloned and unrolled separately under LTO. */
+     kbd_window(window_long[KBD_WINDOW], BLOCK_LEN_LONG);
+diff --git a/libfaac/filtbank.h b/libfaac/filtbank.h
+index 73b4899..5bad3a0 100644
+--- a/libfaac/filtbank.h
++++ b/libfaac/filtbank.h
+@@ -24,8 +24,10 @@ extern "C" {
+ 
+ #define NFLAT_LS 448
+ 
+-/* Builds the process-wide windows and MDCT twiddles; the caller runs it exactly once. */
+-void			FilterBankTablesInit( void );
++/* Builds the process-wide windows and MDCT twiddles in FilterBankTableLen()
++ * floats the caller provides and keeps while any handle is open. */
++unsigned int		FilterBankTableLen	( void );
++void			FilterBankTablesInit( float *store );
+ 
+ int			FilterBankInit		( faacEncStruct* hEncoder );
+ 
+diff --git a/libfaac/frame.c b/libfaac/frame.c
+index b60766e..1c5152f 100644
+--- a/libfaac/frame.c
++++ b/libfaac/frame.c
+@@ -428,15 +428,55 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
+ faacEncStats g_faacStats;
+ #endif
+ 
+-/* Lookup tables every handle reads but none owns. Independent handles may be
+- * opened from several threads at once, so the build is a one-shot. */
+-static faac_once_t shared_tables_once = FAAC_ONCE_INIT;
++/* Lookup tables every handle reads but none owns, in one AllocTable block.
++ * They are built when the first handle opens and freed when the last one
++ * closes, so a process that encodes only now and then does not hold them in
++ * between. Independent handles may be opened from several threads at once,
++ * so the count is kept under a lock. faacEncTablesAcquire() and
++ * faacEncTablesRelease() also let a caller keep the tables across a close and
++ * a new open. */
++static faac_lock_t shared_tables_lock = FAAC_LOCK_INIT;
++static unsigned int shared_tables_users;
++static float *shared_tables;
++
++int faacEncTablesAcquire(void)
++{
++    int ok = 1;
++
++    faac_lock(&shared_tables_lock);
++    if (shared_tables_users == 0)
++    {
++        unsigned int fftLen = fft_table_len();
++        unsigned int fbLen = FilterBankTableLen();
++        float *store = (float *)AllocTable((fftLen + fbLen + QuantizeTableLen()) * sizeof(float));
++
++        if (store)
++        {
++            fft_init_tables(store);
++            FilterBankTablesInit(store + fftLen);
++            QuantizeInit(store + fftLen + fbLen);
++            shared_tables = store;
++        }
++        else
++        {
++            ok = 0;
++        }
++    }
++    if (ok)
++        shared_tables_users++;
++    faac_unlock(&shared_tables_lock);
++    return ok;
++}
+ 
+-static void InitSharedTables(void)
++void faacEncTablesRelease(void)
+ {
+-    fft_init();
+-    FilterBankTablesInit();
+-    QuantizeInit();
++    faac_lock(&shared_tables_lock);
++    if (shared_tables_users > 0 && --shared_tables_users == 0)
++    {
++        FreeTable(shared_tables);
++        shared_tables = NULL;
++    }
++    faac_unlock(&shared_tables_lock);
+ }
+ 
+ faacEncHandle faacEncOpen(unsigned long sampleRate,
+@@ -444,7 +484,8 @@ faacEncHandle faacEncOpen(unsigned long sampleRate,
+                                   unsigned long *inputSamples,
+                                   unsigned long *maxOutputBytes)
+ {
+-    faac_once_run(&shared_tables_once, InitSharedTables);
++    if (!faacEncTablesAcquire())
++        return NULL;
+ 
+ #ifdef FAAC_STATS
+     memset(&g_faacStats, 0, sizeof(faacEncStats));
+@@ -458,7 +499,10 @@ faacEncHandle faacEncOpen(unsigned long sampleRate,
+ 
+     size_t handleSize = sizeof(faacEncStruct) + numChannels * sizeof(CoderInfo);
+     hEncoder = (faacEncStruct*)AllocMemory(handleSize);
+-    if (!hEncoder) return NULL;
++    if (!hEncoder) {
++        faacEncTablesRelease();
++        return NULL;
++    }
+     memset(hEncoder, 0, handleSize);
+ 
+     hEncoder->numChannels = numChannels;
+@@ -654,6 +698,7 @@ int faacEncClose(faacEncHandle hpEncoder)
+     DrcClose(hEncoder);
+ 
+     FreeMemory(hEncoder);
++    faacEncTablesRelease();
+ 
+     return 0;
+ }
+diff --git a/libfaac/quantize.c b/libfaac/quantize.c
+index 42d91f6..8c3e888 100644
+--- a/libfaac/quantize.c
++++ b/libfaac/quantize.c
+@@ -60,14 +60,25 @@ static float max_quant_limit;
+ #define GAIN_LUT_BIAS 256
+ /* ISO 14496-3 §8.3.4 scalefactors use quarter-dB steps (1 unit = 2^(1/4) in amplitude).
+  * Precomputed 2^(sfac/4) LUT eliminates repeated transcendental powf calls during gain coupling. */
+-static float gain_lut[GAIN_LUT_SIZE];
+-static float log10_width_sf_lut[128];
++static float *gain_lut;
++static float *log10_width_sf_lut;
++
++#define QUANTIZE_TABLE_LEN (GAIN_LUT_SIZE + 128)
++
++unsigned int QuantizeTableLen(void)
++{
++    return QUANTIZE_TABLE_LEN;
++}
+ 
+ #define SF_CHAIN_UNSET INT_MIN
+ 
+-void QuantizeInit(void)
++void QuantizeInit(float *store)
+ {
+     int i;
++
++    gain_lut = store;
++    log10_width_sf_lut = store + GAIN_LUT_SIZE;
++    log10_width_sf_lut[0] = 0.0f;
+ #if defined(HAVE_SSE2)
+     CPUCaps caps = get_cpu_caps();
+     if (caps & CPU_CAP_SSE2)
+diff --git a/libfaac/quantize.h b/libfaac/quantize.h
+index aa5a3cc..19dfe20 100644
+--- a/libfaac/quantize.h
++++ b/libfaac/quantize.h
+@@ -63,7 +63,10 @@ int BlocQuant(CoderInfo *coderInfo, float *xr, AACQuantCfg *aacquantCfg);
+ void CalcBW(unsigned *bw, int rate, SR_INFO *sr, AACQuantCfg *aacquantCfg,
+             int *sfbOffsetShort, int *sfbOffsetLong);
+ void BlocGroup(CoderInfo *coderInfo, float *xr, CoderInfo *ci_r, float *xr_r, AACQuantCfg *cfg);
+-void QuantizeInit(void);
++/* Builds the gain and log tables in QuantizeTableLen() floats the caller
++ * provides and keeps while any handle is open. */
++unsigned int QuantizeTableLen(void);
++void QuantizeInit(float *store);
+ /* Configure stream-specific masking values after CalcBW has resolved offsets. */
+ void QuantizeConfigureMask(AACQuantCfg *cfg, unsigned sample_rate,
+                            unsigned long bitrate_per_ch, unsigned channels, int is_he);

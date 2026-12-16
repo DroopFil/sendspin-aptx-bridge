@@ -1,0 +1,194 @@
+Subject: Meet the per-frame ceiling in a bounded number of passes
+
+A frame over the per-frame ceiling was coded again with its quality scaled
+by the ratio of the ceiling to the bits it took, at most 15 % per pass. A
+frame's bits grow only with about the 0.2 to 0.33 power of quality, so that
+ratio corrects far too little: frames over the ceiling took up to ten full
+quantiser and bit-writing passes. On a small processor such a frame takes
+several frame periods' worth of work, and the encoder cannot keep up.
+
+The correction now uses that power law: the first assumes the low end of
+the range and aims just under the ceiling, the second takes the exponent
+from the two passes it has, with a safety factor, and aims lower. A frame
+still over the ceiling after that is coded without spectral bands, which
+always fits. A frame thus costs at most three quantiser passes and one
+cheap fourth. The bitstream changes for frames that were over the ceiling
+on the first pass; the binary search over the coded bandwidth, which the
+fixed number of passes no longer needs, is removed. With FAAC_STATS,
+peakPasses counts the frames by the number of passes.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/frame.c | 112 ++++++++++++++++++++++--------------------------
+ libfaac/stats.h |   1 +
+ 2 files changed, 53 insertions(+), 60 deletions(-)
+
+diff --git a/libfaac/frame.c b/libfaac/frame.c
+index aba6c93..20ba707 100644
+--- a/libfaac/frame.c
++++ b/libfaac/frame.c
+@@ -69,12 +69,23 @@
+ #include "win32_ver.h"
+ #endif
+ 
+-/* Bounds on the peak limiter's quality scale factor: the ceiling guarantees
+- * each retry makes progress, the floor keeps one outsized frame from
+- * collapsing quality to MINQUAL in a single step. */
+-#define PEAK_BACKOFF_CEILING   0.85f
+-#define PEAK_BACKOFF_FLOOR     0.10f
+-#define PEAK_MAX_RETRIES       12
++/* The per-frame ceiling is met in a bounded number of passes. A frame's
++ * bits follow its quality as a power law over the range a correction spans:
++ * bits ~ quality^e, with e between about 0.2 and 0.33 for long and short
++ * blocks alike (median about 0.27). The first correction assumes e a little
++ * below the middle of that range, so it lowers quality enough in nearly
++ * every frame without giving up much more than needed; the second takes e from the two
++ * passes it has (a secant in the log domain) with a safety factor. A frame
++ * still over the ceiling after that is coded with no spectral bands, which
++ * always fits. So a frame costs at most three quantiser passes and one
++ * cheap fourth, where the search it replaces could take a dozen. */
++#define PEAK_ELASTICITY_LOW    0.24f   /* assumed d ln(bits) / d ln(quality) */
++#define PEAK_ELASTICITY_MIN    0.08f   /* lower bound for the measured one */
++#define PEAK_ELASTICITY_MAX    0.33f
++#define PEAK_SECANT_SAFETY     0.80f   /* the measured exponent is scaled by this */
++#define PEAK_AIM_FIRST         0.98f   /* share of the ceiling a correction aims at */
++#define PEAK_AIM_SECOND        0.93f
++#define PEAK_STEP_MAX          0.97f   /* each correction lowers quality at least this much */
+ 
+ static char *libfaacName = PACKAGE_VERSION;
+ static char *libCopyright =
+@@ -1092,7 +1103,9 @@ int faacEncEncode(faacEncHandle hpEncoder,
+      * accounting charge them along with audio; only the ADTS header is excluded. */
+     int hdrBytes = (hEncoder->config.outputFormat == 1) ? ADTS_HEADER_SIZE : 0;
+     int payloadBits = 0;
+-    int cutting = 0, cutWritten = 0, cut = MAX_SCFAC_BANDS, cutLo = 0, cutHi = 0, sfbnMax = 0;
++    int cutting = 0;
++    float passQuality[2] = {0.0f, 0.0f};
++    int passBits[2] = {0, 0};
+ #ifdef FAAC_STATS
+     int resBound = 0;
+ #endif
+@@ -1139,16 +1152,11 @@ int faacEncEncode(faacEncHandle hpEncoder,
+         memcpy(hEncoder->peakSnap[channel] + MAX_SCFAC_BANDS, coderInfo[channel].sf,
+                MAX_SCFAC_BANDS * sizeof(int));
+         sfbnSnap[channel] = coderInfo[channel].sfbn;
+-        if (sfbnSnap[channel] > sfbnMax) sfbnMax = sfbnSnap[channel];
+     }
+ 
+-    /* Retry while the frame busts peakBits. The search is bounded, not
+-     * exact-fit: an exact fit can fail to terminate on pathological input.
+-     * Quality has a floor and the retries a limit, so neither guarantees the
+-     * frame fits, and a CBR stream that overruns the decoder buffer is not
+-     * conformant however the average comes out. As a last resort the top bands
+-     * are zeroed: the largest cut-off that fits wins, and a frame with no coded
+-     * bands is only headers, section data and SBR. */
++    /* Passes while the frame busts peakBits: the first at the rate control's
++     * quality, at most two corrections (PEAK_* above), then the frame without
++     * spectral bands, which fits any ceiling the encoder can be given. */
+     attempt = 0;
+     for (;;)
+     {
+@@ -1156,54 +1164,37 @@ int faacEncEncode(faacEncHandle hpEncoder,
+         if (frameBytes < 0)
+             return -1;
+         payloadBits = (frameBytes - hdrBytes) * 8;
+-        int fits = !peakBits || (unsigned long long)payloadBits <= peakBits;
+-
+-        if (cutting) {
+-            if (!cutWritten) {
+-                if (fits) cutLo = cut; else cutHi = cut;
+-            } else if (fits || !cut) {
+-                break;
+-            }
+-        } else if (fits) {
++        if (!peakBits || (unsigned long long)payloadBits <= peakBits || cutting)
+             break;
+-        } else if (hEncoder->aacquantCfg.quality <= MINQUAL || attempt >= PEAK_MAX_RETRIES) {
+-            cutting = 1;
+-            cutHi = sfbnMax;
+-        } else {
+-            /* Aim at the budget rather than stepping down by a fixed factor: rate
+-             * control can park quality anywhere up to MAXQUAL (5000), and a fixed
+-             * halving needs far more passes to cross that to MINQUAL than any
+-             * sane retry budget. Frame bits grow sub-linearly with quality, so
+-             * scaling by the bit ratio undershoots the budget and converges in a
+-             * pass or two. */
+-            float scale = (float)peakBits / (float)payloadBits;
+-            if (scale > PEAK_BACKOFF_CEILING) scale = PEAK_BACKOFF_CEILING;
+-            if (scale < PEAK_BACKOFF_FLOOR)   scale = PEAK_BACKOFF_FLOOR;
+-            hEncoder->aacquantCfg.quality *= scale;
+-            if (hEncoder->aacquantCfg.quality < MINQUAL)
+-                hEncoder->aacquantCfg.quality = MINQUAL;
+-            attempt++;
+-        }
+ 
+-        if (cutting) {
+-            if (cutWritten) {
+-                /* The settled write is a fresh encode, and the M/S flags
+-                 * latch across passes, so it is not guaranteed to match the
+-                 * probe it came from: step down until it fits. */
+-                cut--;
+-#ifdef FAAC_STATS
+-                g_faacStats.peakRefits++;
+-#endif
+-            } else if (cutHi - cutLo > 1) {
+-                cut = (cutLo + cutHi) / 2;
+-            } else {
+-                /* Settled: write the winner. */
+-                cut = cutLo;
+-                cutWritten = 1;
+-            }
++        float q = hEncoder->aacquantCfg.quality, e = PEAK_ELASTICITY_LOW, aim = PEAK_AIM_FIRST;
++        if (attempt < 2) {
++            passQuality[attempt] = q;
++            passBits[attempt] = payloadBits;
+         }
+-
+-        RestorePassState(hEncoder, coderInfo, numChannels, sfbnSnap, cut);
++        if (attempt == 1) {
++            /* Secant through the two passes, in the log domain. */
++            float dq = logf(passQuality[0] / passQuality[1]);
++            float db = logf((float)passBits[0] / (float)passBits[1]);
++            e = (dq > 0.0f && db > 0.0f) ? db / dq : PEAK_ELASTICITY_MIN;
++            if (e < PEAK_ELASTICITY_MIN) e = PEAK_ELASTICITY_MIN;
++            if (e > PEAK_ELASTICITY_MAX) e = PEAK_ELASTICITY_MAX;
++            e *= PEAK_SECANT_SAFETY;
++            aim = PEAK_AIM_SECOND;
++        }
++        if (attempt >= 2 || q <= MINQUAL) {
++            /* Last resort: no spectral bands. */
++            cutting = 1;
++            RestorePassState(hEncoder, coderInfo, numChannels, sfbnSnap, 0);
++            continue;
++        }
++        float scale = powf(aim * (float)peakBits / (float)payloadBits, 1.0f / e);
++        if (scale > PEAK_STEP_MAX) scale = PEAK_STEP_MAX;
++        q *= scale;
++        if (q < MINQUAL) q = MINQUAL;
++        hEncoder->aacquantCfg.quality = q;
++        attempt++;
++        RestorePassState(hEncoder, coderInfo, numChannels, sfbnSnap, MAX_SCFAC_BANDS);
+     }
+ 
+     /* The caps are per frame, so the backoff must not outlive the frame: left
+@@ -1214,6 +1205,7 @@ int faacEncEncode(faacEncHandle hpEncoder,
+     hEncoder->aacquantCfg.mergeGroups = cutting;
+ #ifdef FAAC_STATS
+     if (cutting) g_faacStats.peakZeroFrames++;
++    g_faacStats.peakPasses[attempt + cutting < 4 ? attempt + cutting : 3]++;
+     if (attempt > 0)
+     {
+         g_faacStats.peakRetryFrames++;
+diff --git a/libfaac/stats.h b/libfaac/stats.h
+index b38a8ff..9d59ecc 100644
+--- a/libfaac/stats.h
++++ b/libfaac/stats.h
+@@ -59,6 +59,7 @@ typedef struct faacEncStats {
+     unsigned int peakRetryFrames;
+     unsigned int peakZeroFrames;
+     unsigned int peakRefits;
++    unsigned int peakPasses[4];   /* frames by passes - 1 (3: four passes) */
+ 
+     /* Bit reservoir (CBR). An underflow means the declared fullness is false;
+        stuffing bits are the mode's cost. */

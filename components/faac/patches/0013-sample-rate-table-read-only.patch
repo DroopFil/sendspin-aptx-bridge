@@ -1,0 +1,126 @@
+Subject: Keep the sample rate table read only
+
+The table of scalefactor band widths per sample rate (srInfo, about
+1 KB) was writable data, so on a target that copies initialised data
+to RAM at start-up it took internal RAM in every image with the
+encoder, used or not. Only the set-up reads it: the open, the
+configuration (band limits and offsets) and the TNS initialisation;
+no frame touches it.
+
+It is now const, and so are the pointers that reach it; a target that
+maps constants to flash keeps it there. The bitstream is unchanged.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/coder.h    | 4 +++-
+ libfaac/frame.c    | 2 +-
+ libfaac/frame.h    | 2 +-
+ libfaac/quantize.c | 2 +-
+ libfaac/quantize.h | 2 +-
+ libfaac/sbr.c      | 2 +-
+ libfaac/sbr.h      | 4 ++--
+ 7 files changed, 10 insertions(+), 8 deletions(-)
+
+diff --git a/libfaac/coder.h b/libfaac/coder.h
+index 2989e97..30e7ca8 100644
+--- a/libfaac/coder.h
++++ b/libfaac/coder.h
+@@ -137,7 +137,9 @@ typedef struct {
+ } SR_INFO;
+ 
+ /* Scalefactor-band layout per sampling_rate_index, shared by frame.c and sbr.c. */
+-extern SR_INFO srInfo[12 + 1];
++/* Read only: set-up reads it (open, configuration, TNS init), so it can
++ * stay in flash on targets that map constants there. */
++extern const SR_INFO srInfo[12 + 1];
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/libfaac/frame.c b/libfaac/frame.c
+index c67b6aa..a76b72f 100644
+--- a/libfaac/frame.c
++++ b/libfaac/frame.c
+@@ -1241,7 +1241,7 @@ int faacEncEncode(faacEncHandle hpEncoder,
+ 
+ 
+ /* Scalefactorband data table for 1024 transform length */
+-SR_INFO srInfo[12+1] =
++const SR_INFO srInfo[12+1] =
+ {
+     { 96000, 41, 12,
+         {
+diff --git a/libfaac/frame.h b/libfaac/frame.h
+index 4a3218b..05db006 100644
+--- a/libfaac/frame.h
++++ b/libfaac/frame.h
+@@ -60,7 +60,7 @@ typedef struct faacEncStruct {
+     unsigned int flushFrame;
+ 
+     /* Scalefactorband data */
+-    SR_INFO *srInfo;
++    const SR_INFO *srInfo;
+     /* Prefix sums of srInfo's cb_width tables, built once per config. */
+     int sfbOffsetLong[NSFB_LONG + 1];
+     int sfbOffsetShort[NSFB_SHORT + 1];
+diff --git a/libfaac/quantize.c b/libfaac/quantize.c
+index e5305b2..875d025 100644
+--- a/libfaac/quantize.c
++++ b/libfaac/quantize.c
+@@ -1051,7 +1051,7 @@ int BlocQuant(CoderInfo * __restrict coder, float * __restrict xr, AACQuantCfg *
+  * bound, so there's nothing left for a caller to redo afterward. Only
+  * [0, max_cbs] and [0, max_cbl] are written; callers never index sfb_offset
+  * past their own sfbn, which is exactly max_cbs/max_cbl. */
+-void CalcBW(unsigned *bw, int rate, SR_INFO *sr, AACQuantCfg *aacquantCfg,
++void CalcBW(unsigned *bw, int rate, const SR_INFO *sr, AACQuantCfg *aacquantCfg,
+             int *sfbOffsetShort, int *sfbOffsetLong)
+ {
+     int i, l = 0, max = *bw * (BLOCK_LEN_SHORT << 1) / rate;
+diff --git a/libfaac/quantize.h b/libfaac/quantize.h
+index 3867cde..e92763b 100644
+--- a/libfaac/quantize.h
++++ b/libfaac/quantize.h
+@@ -69,7 +69,7 @@ void ResetCoderSections(CoderInfo *coderInfo);
+ /* `work`: scratch of FRAME_LEN ints, free for the call (the quantised
+  * values before Huffman coding). */
+ int BlocQuant(CoderInfo *coderInfo, float *xr, AACQuantCfg *aacquantCfg, int *work);
+-void CalcBW(unsigned *bw, int rate, SR_INFO *sr, AACQuantCfg *aacquantCfg,
++void CalcBW(unsigned *bw, int rate, const SR_INFO *sr, AACQuantCfg *aacquantCfg,
+             int *sfbOffsetShort, int *sfbOffsetLong);
+ void BlocGroup(CoderInfo *coderInfo, float *xr, CoderInfo *ci_r, float *xr_r, AACQuantCfg *cfg);
+ /* Builds the gain and log tables in QuantizeTableLen() floats the caller
+diff --git a/libfaac/sbr.c b/libfaac/sbr.c
+index 8618c2f..2cad482 100644
+--- a/libfaac/sbr.c
++++ b/libfaac/sbr.c
+@@ -334,7 +334,7 @@ void SbrContextProcessFrame(SBRContext *sCtx, int numChannels, const bool *isLfe
+ /* Dual-rate SBR: the AAC core encodes at Fs/2 while SBR reconstructs the top
+  * octave back to the full rate. Halve the core rate here; the full rate is kept
+  * in the context for SBR and the ASC. */
+-void SbrContextResolveRate(SBRContext *sCtx, unsigned long *sampleRate, unsigned int *sampleRateIdx, SR_INFO **srInfoPtr)
++void SbrContextResolveRate(SBRContext *sCtx, unsigned long *sampleRate, unsigned int *sampleRateIdx, const SR_INFO **srInfoPtr)
+ {
+     if (sCtx->fullSampleRate == 0) {
+         sCtx->fullSampleRate     = *sampleRate;
+diff --git a/libfaac/sbr.h b/libfaac/sbr.h
+index 3a81855..2bcab86 100644
+--- a/libfaac/sbr.h
++++ b/libfaac/sbr.h
+@@ -163,7 +163,7 @@ unsigned int SbrContextGetXOverBandwidth(SBRContext *sbrCtx);
+ int SbrContextUpdateConfig(SBRContext *sCtx, int channels, unsigned long bitrate, int aacObjectType, int rateLimited);
+ void SbrContextProcessFrame(SBRContext *sCtx, int numChannels, const bool *isLfe, int realPerCh, int flushTick, float *inputFifo[MAX_CHANNELS], float *heHalfRate[MAX_CHANNELS]);
+ int SbrContextIsPresent(SBRContext *sCtx);
+-void SbrContextResolveRate(SBRContext *sCtx, unsigned long *sampleRate, unsigned int *sampleRateIdx, SR_INFO **srInfo);
++void SbrContextResolveRate(SBRContext *sCtx, unsigned long *sampleRate, unsigned int *sampleRateIdx, const SR_INFO **srInfo);
+ 
+ /* The EXT_SBR_DATA fill element following one SCE/CPE; none after an LFE. */
+ int SbrContextGetBits(SBRContext *sCtx, struct BitStream *bs, const AACElement *elem, int aacObjectType);
+@@ -226,7 +226,7 @@ static inline int SbrContextIsPresent(SBRContext *sCtx)
+     return 0;
+ }
+ 
+-static inline void SbrContextResolveRate(SBRContext *sCtx, unsigned long *sampleRate, unsigned int *sampleRateIdx, SR_INFO **srInfo)
++static inline void SbrContextResolveRate(SBRContext *sCtx, unsigned long *sampleRate, unsigned int *sampleRateIdx, const SR_INFO **srInfo)
+ {
+     (void)sCtx;
+     (void)sampleRate;

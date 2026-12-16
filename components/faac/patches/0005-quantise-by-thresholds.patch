@@ -1,0 +1,128 @@
+Subject: Quantise small values by exact thresholds instead of two
+ square roots
+
+Every coded spectral line was quantised with two square roots, the largest
+single cost of a quantiser pass on a processor where each is a library call.
+Most lines of a frame quantise to small values.
+
+The quantised value never falls as the scaled magnitude grows, since every
+operation in its expression is monotonic in single precision. So for the
+values below 16 it is the number of thresholds at or below the magnitude,
+and those thresholds, the smallest float giving each value, are found once
+with the same expression when the shared tables are built (16 floats more).
+The output is the same to the last bit on any platform, because the
+thresholds come from the platform's own square root. Larger values keep the
+expression.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/quantize.c | 68 ++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 66 insertions(+), 2 deletions(-)
+
+diff --git a/libfaac/quantize.c b/libfaac/quantize.c
+index 8c3e888..7c92287 100644
+--- a/libfaac/quantize.c
++++ b/libfaac/quantize.c
+@@ -16,6 +16,7 @@
+ #include <limits.h>
+ #include <assert.h>
+ #include <math.h>
++#include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -52,6 +53,66 @@ static int quantize_scalar(const float * __restrict xr, int * __restrict xi, int
+     return maxq;
+ }
+ 
++/* The quantised value (int)(sqrtf(t * sqrtf(t)) + MAGIC_NUMBER) never falls
++ * as t = |x * gain| grows: every operation in it is monotonic in IEEE single
++ * precision. So it equals the number of thresholds at or below t, where
++ * qthr[k - 1] is the smallest float t that gives k. QuantizeInit finds the
++ * thresholds of the small values with the same expression, so the result is
++ * the same to the last bit, and most lines of a frame are small: they cost a
++ * few comparisons instead of two square roots. */
++#define QTHR_N 16
++static float *qthr;
++
++static inline int quantize_formula(float tmp)
++{
++    return (int)(sqrtf(tmp * sqrtf(tmp)) + MAGIC_NUMBER);
++}
++
++static int quantize_thresholds(const float * __restrict xr, int * __restrict xi, int n4, float sfacfix)
++{
++    const float *thr = qthr;
++    const float top = thr[QTHR_N - 1];
++    int i, maxq = 0;
++    for (i = 0; i < 4 * n4; i++)
++    {
++        float val = xr[i];
++        float tmp = fabsf(val * sfacfix);
++        int q, m;
++        if (tmp < top)
++        {
++            /* the number of thresholds at or below tmp, by halving */
++            q = (tmp >= thr[7]) ? 8 : 0;
++            if (tmp >= thr[q + 3]) q += 4;
++            if (tmp >= thr[q + 1]) q += 2;
++            if (tmp >= thr[q]) q += 1;
++        }
++        else
++            q = quantize_formula(tmp);
++        m = -(val < 0.0f);
++        if (q > maxq) maxq = q;
++        xi[i] = (q ^ m) - m;
++    }
++    return maxq;
++}
++
++/* The smallest float giving k or more, by bisection over the ordered bit
++ * patterns of the non-negative floats. */
++static float quantize_threshold(int k)
++{
++    union { float f; uint32_t u; } lo, hi, mid;
++    lo.f = 0.0f;
++    hi.f = 65536.0f;
++    while (hi.u - lo.u > 1)
++    {
++        mid.u = lo.u + (hi.u - lo.u) / 2;
++        if (quantize_formula(mid.f) >= k)
++            hi.u = mid.u;
++        else
++            lo.u = mid.u;
++    }
++    return quantize_formula(lo.f) >= k ? lo.f : hi.f;
++}
++
+ static QuantizeFunc qfunc = quantize_scalar;
+ static float sfstep;
+ static float max_quant_limit;
+@@ -63,7 +124,7 @@ static float max_quant_limit;
+ static float *gain_lut;
+ static float *log10_width_sf_lut;
+ 
+-#define QUANTIZE_TABLE_LEN (GAIN_LUT_SIZE + 128)
++#define QUANTIZE_TABLE_LEN (GAIN_LUT_SIZE + 128 + QTHR_N)
+ 
+ unsigned int QuantizeTableLen(void)
+ {
+@@ -79,13 +140,16 @@ void QuantizeInit(float *store)
+     gain_lut = store;
+     log10_width_sf_lut = store + GAIN_LUT_SIZE;
+     log10_width_sf_lut[0] = 0.0f;
++    qthr = store + GAIN_LUT_SIZE + 128;
++    for (i = 1; i <= QTHR_N; i++)
++        qthr[i - 1] = quantize_threshold(i);
+ #if defined(HAVE_SSE2)
+     CPUCaps caps = get_cpu_caps();
+     if (caps & CPU_CAP_SSE2)
+         qfunc = quantize_sse2;
+     else
+ #endif
+-        qfunc = quantize_scalar;
++        qfunc = quantize_thresholds;
+ 
+     sfstep = SF_STEP_AMPL;
+     /* Pre-calculate lookup table for 10^(sfac / sfstep) = 2^(sfac / 4) */

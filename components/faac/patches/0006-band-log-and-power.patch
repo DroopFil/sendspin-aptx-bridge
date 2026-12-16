@@ -1,0 +1,136 @@
+Subject: Compute the per-band logarithms and powers without library
+ calls
+
+Every band of every quantiser pass took two powf calls for its masking
+target and two or three log10f calls for its scalefactor. On a small
+processor each is a library call of several hundred cycles, together
+about a third of a pass.
+
+They are now computed in single precision with a reduced mantissa and a
+fitted polynomial: log2 within 1.8e-7 absolute, exp2 within 1.0e-7
+relative, which is the precision of the float results they feed. Zero,
+negative, subnormal and non-finite arguments and out-of-range results still
+go to the C library. The bitstream changes where a scalefactor sat on a
+rounding boundary.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/quantize.c | 80 +++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 75 insertions(+), 5 deletions(-)
+
+diff --git a/libfaac/quantize.c b/libfaac/quantize.c
+index 7c92287..ab7feb8 100644
+--- a/libfaac/quantize.c
++++ b/libfaac/quantize.c
+@@ -359,9 +359,79 @@ static float measure_band_energy(const CoderInfo * __restrict ci, const float *
+     return group_total;
+ }
+ 
++/* log2 and exp2 in single precision for the per-band masking and
++ * scalefactor arithmetic, where the C library's powf and log10f are calls of
++ * several hundred cycles on small processors. The mantissa is reduced to
++ * [sqrt(1/2), sqrt(2)) and a polynomial fitted over it gives log2 within
++ * 1.8e-7 absolute; exp2 of the fraction in [-1/2, 1/2] is within 1.0e-7
++ * relative. Zero, negative, subnormal and non-finite arguments, and results
++ * outside the normal range, go to the C library as before. */
++typedef union { float f; uint32_t u; } q_bits;
++
++static inline int q_normal_positive(float x)
++{
++    q_bits v;
++    v.f = x;
++    uint32_t ex = (v.u >> 23) & 0xffu;
++    return !(v.u >> 31) && ex != 0u && ex != 0xffu;
++}
++
++static inline float q_log2_core(float x)
++{
++    q_bits v;
++    v.f = x;
++    int e = (int)((v.u >> 23) & 0xffu) - 127;
++    v.u = (v.u & 0x7fffffu) | 0x3f800000u;
++    float m = v.f;
++    if (m > 1.41421356f)
++    {
++        m *= 0.5f;
++        e++;
++    }
++    float u = m - 1.0f;
++    float p = -0.14022714f;
++    p = p * u + 0.23321563f;
++    p = p * u - 0.25046557f;
++    p = p * u + 0.28720811f;
++    p = p * u - 0.36007965f;
++    p = p * u + 0.48091990f;
++    p = p * u - 0.72135818f;
++    p = p * u + 1.44269490f;
++    p = p * u + 2.8978045e-8f;
++    return (float)e + p;
++}
++
++static inline float q_log10f(float x)
++{
++    if (!q_normal_positive(x))
++        return log10f(x);
++    return q_log2_core(x) * 0.30102999566f;
++}
++
++static inline float q_powf(float base, float exponent)
++{
++    if (!q_normal_positive(base))
++        return powf(base, exponent);
++    float y = exponent * q_log2_core(base);
++    if (!(y > -125.0f && y < 127.0f))
++        return powf(base, exponent);
++    int k = (int)(y >= 0.0f ? y + 0.5f : y - 0.5f);
++    float f = y - (float)k;
++    float p = 1.5465314e-4f;
++    p = p * f + 1.3395286e-3f;
++    p = p * f + 9.6180402e-3f;
++    p = p * f + 5.5503406e-2f;
++    p = p * f + 2.4022651e-1f;
++    p = p * f + 6.9314718e-1f;
++    p = p * f + 1.0f;
++    q_bits sc;
++    sc.u = (uint32_t)(k + 127) << 23;
++    return p * sc.f;
++}
++
+ static float loudness(float energy_ratio, float exponent)
+ {
+-    return powf(energy_ratio, exponent);
++    return q_powf(energy_ratio, exponent);
+ }
+ 
+ /* Frequency is physical kHz. Interpolate the empirical knot gains directly;
+@@ -693,7 +763,7 @@ static void assign_band_codebooks(CoderInfo * __restrict ci, const float * __res
+ 
+         /* Log-domain identity: log10(target/rms) = log10(target) - 0.5*log10(avg) + 0.5*log10(width).
+          * Reuses sf_enrg_avg (log10(avg) * SF_STEP_ENRG) shared with PNS to avoid division and sqrtf. */
+-        float sf_enrg_avg = log10f(avg_per_window) * SF_STEP_ENRG;
++        float sf_enrg_avg = q_log10f(avg_per_window) * SF_STEP_ENRG;
+ 
+         /* PNS is fine inside TNS-covered bands -- the decoder's inverse
+          * TNS filter shapes the substituted noise too. Decoders skip M/S on a
+@@ -712,9 +782,9 @@ static void assign_band_codebooks(CoderInfo * __restrict ci, const float * __res
+                     continue;
+                 }
+                 ci->msUsed[band] = 0;
+-                sf_enrg_avg = log10f(ci->msEl[band] / (float)gsize) * SF_STEP_ENRG;
++                sf_enrg_avg = q_log10f(ci->msEl[band] / (float)gsize) * SF_STEP_ENRG;
+                 r->book[band] = HCB_PNS;
+-                r->sf[band] += lrintf(log10f(r->msEl[band] / (float)gsize) * SF_STEP_ENRG);
++                r->sf[band] += lrintf(q_log10f(r->msEl[band] / (float)gsize) * SF_STEP_ENRG);
+             }
+             ci->book[band] = HCB_PNS;
+ #ifdef FAAC_STATS
+@@ -725,7 +795,7 @@ static void assign_band_codebooks(CoderInfo * __restrict ci, const float * __res
+         }
+ 
+         float log10_w_sf = (width < 128) ? log10_width_sf_lut[width] : log10f((float)width) * SF_STEP_ENRG;
+-        int sfac = lrintf(log10f(target[sb]) * sfstep - sf_enrg_avg + log10_w_sf);
++        int sfac = lrintf(q_log10f(target[sb]) * sfstep - sf_enrg_avg + log10_w_sf);
+         if (SF_OFFSET - sfac < SF_MIN)
+         {
+             ci->book[band] = HCB_ZERO;

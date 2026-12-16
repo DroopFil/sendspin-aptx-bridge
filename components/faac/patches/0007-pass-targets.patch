@@ -1,0 +1,145 @@
+Subject: Keep the masking targets across quantiser passes
+
+A frame over its ceiling is quantised again at a lower quality. Every
+pass derived the masking targets of all bands again, two powers and
+several divisions a band, although a later pass reads the same spectrum,
+grouping and stereo decisions as the first and only the quality factor
+differs. On a small processor that is a sizeable share of every pass after
+the first, most of all for short-window frames with many groups.
+
+The first pass now keeps each channel's targets before the quality factor
+in a small per-channel array of the encoder; later passes of the frame
+apply the quality factor to the kept targets. The band energies are still
+measured in every pass, which costs less than the memory to keep them.
+The values are those the pass would have computed, so the bitstream is
+unchanged.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/coder.h    |  8 ++++++++
+ libfaac/frame.c    |  7 +++++++
+ libfaac/quantize.c | 31 ++++++++++++++++++++++++++++---
+ 3 files changed, 43 insertions(+), 3 deletions(-)
+
+diff --git a/libfaac/coder.h b/libfaac/coder.h
+index 55d12d2..f67beef 100644
+--- a/libfaac/coder.h
++++ b/libfaac/coder.h
+@@ -111,6 +111,14 @@ typedef struct CoderInfo {
+     const float *msPeer;                  /* the other channel's msEl[] */
+     uint8_t *msUsed;                      /* the element's ms_used[], set on the left */
+ 
++    /* Masking targets of the frame before the quality factor, kept from its
++     * first quantiser pass for the passes after it, which read the same
++     * spectrum with the same grouping and differ only in that factor. Laid
++     * out per group (group * sfbn + band), MAX_SCFAC_BANDS floats. NULL:
++     * every pass derives them. */
++    float *bandCache;
++    int bandCacheValid;                   /* filled for this frame */
++
+     /* worst case: one codeword with two escapes per two spectral lines */
+ #define DATASIZE (3*FRAME_LEN/2)
+ 
+diff --git a/libfaac/frame.c b/libfaac/frame.c
+index 20ba707..5f0fbf8 100644
+--- a/libfaac/frame.c
++++ b/libfaac/frame.c
+@@ -388,6 +388,11 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
+             hEncoder->peakSnap[ch] = (unsigned char *)AllocMemory(MAX_SCFAC_BANDS * (sizeof(uint8_t) + sizeof(int)));
+             if (!hEncoder->peakSnap[ch])
+                 return -1;
++            /* The targets kept for the passes after the first (quantize.c). */
++            hEncoder->coderInfo[ch].bandCache =
++                (float *)AllocMemory(MAX_SCFAC_BANDS * sizeof(float));
++            if (!hEncoder->coderInfo[ch].bandCache)
++                return -1;
+         }
+     }
+ 
+@@ -713,6 +718,8 @@ int faacEncClose(faacEncHandle hpEncoder)
+ 			FreeBuffer (hEncoder->inputFifo[channel]);
+         if (hEncoder->peakSnap[channel])
+             FreeMemory(hEncoder->peakSnap[channel]);
++        if (hEncoder->coderInfo[channel].bandCache)
++            FreeMemory(hEncoder->coderInfo[channel].bandCache);
+     }
+ 
+     if (hEncoder->sbrContext) {
+diff --git a/libfaac/quantize.c b/libfaac/quantize.c
+index ab7feb8..782cf4f 100644
+--- a/libfaac/quantize.c
++++ b/libfaac/quantize.c
+@@ -494,7 +494,8 @@ static float treble_rolloff(int lo, int hi, float slope_per_line)
+     return 10.0f / (1.0f + (float)(lo + hi) * slope_per_line);
+ }
+ 
+-static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int group_start, float quality,
++/* Targets before the quality factor, which BlocQuant applies per pass. */
++static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int group_start,
+                                     const AACQuantCfg * __restrict cfg, const BandEnergy * __restrict be, float group_total,
+                                     float * __restrict target_out)
+ {
+@@ -566,7 +567,7 @@ static void derive_masking_targets(CoderInfo * __restrict ci, int gnum, int grou
+         if (be[sfb].sum < ref * masking_model.quiet_band)
+             target *= sqrtf(loudness(be[sfb].sum / (ref * masking_model.quiet_band), loud_exp));
+ 
+-        target_out[sfb] = target * quality;
++        target_out[sfb] = target;
+     }
+ }
+ 
+@@ -853,6 +854,7 @@ void ResetCoderSections(CoderInfo *coder)
+     coder->useRef = 0;
+     coder->msUsed = NULL;
+     coder->msPeer = NULL;
++    coder->bandCacheValid = 0;
+     /* msEl[] is only read below n. */
+     memset(coder->msEl, 0, n * sizeof(coder->msEl[0]));
+     for (i = 0; i < n; i++)
+@@ -900,21 +902,44 @@ int BlocQuant(CoderInfo * __restrict coder, float * __restrict xr, AACQuantCfg *
+     int group_start = 0;
+     int cutoff = (coder->block_type == ONLY_SHORT_WINDOW)
+                ? aacquantCfg->max_l / 8 : coder->sfb_offset[coder->sfbn];
++    float quality = (float)aacquantCfg->quality / DEFQUAL;
++    /* A later pass of the frame reads the spectrum, grouping and stereo
++     * decisions of the first unchanged (frame.c restores what a pass
++     * writes), so its targets before the quality factor are those of the
++     * first pass. The band energies are measured again: a pass over the
++     * lines, cheaper than the memory to keep them. */
++    float *cache_target = NULL;
++    int reuse = 0;
+ 
+     assert_band_widths_align(coder);
+ 
++    if (coder->bandCache)
++    {
++        assert(coder->groups.n * coder->sfbn <= MAX_SCFAC_BANDS);
++        cache_target = coder->bandCache;
++        reuse = coder->bandCacheValid;
++    }
++
+     coder->bandcnt = coder->datacnt = 0;
+     for (i = 0; i < coder->groups.n; i++)
+     {
++        float *gtarget = cache_target ? cache_target + i * coder->sfbn : target;
+         float group_total = measure_band_energy(coder, gxr, i, cutoff, be);
++        int sfb;
++
+         if (coder->useRef)
+             group_total = coder->refTotal[i];
++        if (!reuse)
++            derive_masking_targets(coder, i, group_start, aacquantCfg, be, group_total, gtarget);
++        for (sfb = 0; sfb < coder->sfbn; sfb++)
++            target[sfb] = gtarget[sfb] * quality;
+ 
+-        derive_masking_targets(coder, i, group_start, (float)aacquantCfg->quality / DEFQUAL, aacquantCfg, be, group_total, target);
+         assign_band_codebooks(coder, gxr, target, be, i, aacquantCfg->pnslevel, &lastsf, qs, &qlen, aacquantCfg->sf_nudge);
+         gxr += coder->groups.len[i] * BLOCK_LEN_SHORT;
+         group_start += coder->groups.len[i];
+     }
++    if (coder->bandCache)
++        coder->bandCacheValid = 1;
+     /* assign_band_codebooks fills qs through the qfunc pointer, which the
+      * checker cannot follow; huffbook reads only the bands that wrote it. */
+     // cppcheck-suppress uninitvar

@@ -1,0 +1,156 @@
+Subject: Whole-frame input without the input FIFO
+
+The input FIFO decouples the caller's block size from the frame size: every
+sample is converted into it and then copied into the sample buffers. A
+caller that always delivers exactly one frame per call pays for two frames
+per channel of FIFO memory and for that copy, and gets nothing for it.
+
+With FAAC_WHOLE_FRAMES=1 (default 0) a call that carries samples must carry
+exactly one frame; its samples are converted straight into the sample
+buffer of the frame, and the FIFO is not allocated. Flushing is unchanged.
+The conversion is the same expression as before, so the bitstream is the
+same as with the FIFO for such a caller. The option needs an LC-only build
+without DRC, which read the FIFO.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/faac_internal.h | 15 ++++++++++++
+ libfaac/frame.c         | 53 +++++++++++++++++++++++++++++++----------
+ 2 files changed, 56 insertions(+), 12 deletions(-)
+
+diff --git a/libfaac/faac_internal.h b/libfaac/faac_internal.h
+index 8456254..6995660 100644
+--- a/libfaac/faac_internal.h
++++ b/libfaac/faac_internal.h
+@@ -36,6 +36,21 @@
+ #ifndef FAAC_ENCODER_DRC
+ #define FAAC_ENCODER_DRC 1
+ #endif
++/* Whole-frame input: every call that carries samples carries exactly one
++ * frame (frame_samples x channels), so the input FIFO that accumulates
++ * smaller blocks is not needed. The samples are converted straight into the
++ * encoder's sample buffers, which saves the FIFO's two frames per channel and
++ * one copy of every sample; the output is the same as with the FIFO for such
++ * a caller. A call with another count fails. LC only: HE-AAC reads the FIFO. */
++#ifndef FAAC_WHOLE_FRAMES
++#define FAAC_WHOLE_FRAMES 0
++#endif
++#if FAAC_WHOLE_FRAMES && FAAC_ENCODER_SBR
++#error "FAAC_WHOLE_FRAMES needs FAAC_ENCODER_SBR=0"
++#endif
++#if FAAC_WHOLE_FRAMES && FAAC_ENCODER_DRC
++#error "FAAC_WHOLE_FRAMES needs FAAC_ENCODER_DRC=0"
++#endif
+ 
+ #define FAAC_CFG_VERSION 106
+ 
+diff --git a/libfaac/frame.c b/libfaac/frame.c
+index 1c5152f..aba6c93 100644
+--- a/libfaac/frame.c
++++ b/libfaac/frame.c
+@@ -347,6 +347,7 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
+     /* Input FIFO: holds one frame plus up to one full incoming chunk of leftover.
+      * HE-AAC frames are 2*FRAME_LEN (the dual-rate core runs at Fs/2), LC is
+      * FRAME_LEN. Allocate for the resolved profile once. */
++    if (!FAAC_WHOLE_FRAMES)
+     {
+         unsigned int cap = 2 * faacFrameSamples(hEncoder);
+         unsigned int channel;
+@@ -550,18 +551,13 @@ faacEncHandle faacEncOpen(unsigned long sampleRate,
+  * de-interleaving and converting to float once here so the rest of the
+  * encoder is agnostic to the input format. samplesInput may be any count that
+  * fits the FIFO; returns -1 on overflow or an invalid format. */
+-static int appendInputFifo(faacEncStruct *hEncoder, int32_t *inputBuffer,
+-                           unsigned int samplesInput)
++static int convertInput(faacEncStruct *hEncoder, int32_t *inputBuffer,
++                        unsigned int spch, unsigned int channel, float *dst)
+ {
+     unsigned int numChannels = hEncoder->numChannels;
+-    unsigned int spch = samplesInput / numChannels;
+-    unsigned int channel, i;
+-
+-    if (spch == 0) return 0;
+-    if (hEncoder->inputFifoFill + spch > hEncoder->inputFifoCap) return -1;
++    unsigned int i;
+ 
+-    for (channel = 0; channel < numChannels; channel++) {
+-        float *dst = hEncoder->inputFifo[channel] + hEncoder->inputFifoFill;
++    {
+         switch (hEncoder->config.inputFormat) {
+             case INPUT_16BIT: {
+                 short *src = (short *)inputBuffer + hEncoder->config.channel_map[channel];
+@@ -596,6 +592,24 @@ static int appendInputFifo(faacEncStruct *hEncoder, int32_t *inputBuffer,
+             default: return -1;
+         }
+     }
++    return 0;
++}
++
++static int appendInputFifo(faacEncStruct *hEncoder, int32_t *inputBuffer,
++                           unsigned int samplesInput)
++{
++    unsigned int numChannels = hEncoder->numChannels;
++    unsigned int spch = samplesInput / numChannels;
++    unsigned int channel;
++
++    if (spch == 0) return 0;
++    if (hEncoder->inputFifoFill + spch > hEncoder->inputFifoCap) return -1;
++
++    for (channel = 0; channel < numChannels; channel++) {
++        if (convertInput(hEncoder, inputBuffer, spch, channel,
++                         hEncoder->inputFifo[channel] + hEncoder->inputFifoFill) < 0)
++            return -1;
++    }
+     hEncoder->inputFifoFill += spch;
+     return 0;
+ }
+@@ -816,7 +830,14 @@ int faacEncEncode(faacEncHandle hpEncoder,
+     unsigned int flushBudget = (IsSBR(hEncoder->config.aacObjectType)) ?
+         SBR_FRAME_FIFO : (LOOKAHEAD_DEPTH + 1);
+ 
+-    if (samplesInput > 0 && inputBuffer != NULL)
++    if (FAAC_WHOLE_FRAMES)
++    {
++        /* The frame is converted into its sample buffer below; a call either
++         * carries one whole frame or flushes. */
++        if (!flushing && samplesInput != frameSamplesPerCh * hEncoder->numChannels)
++            return -1;
++    }
++    else if (samplesInput > 0 && inputBuffer != NULL)
+     {
+         if (appendInputFifo(hEncoder, inputBuffer, samplesInput) < 0)
+             return -1;
+@@ -827,7 +848,9 @@ int faacEncEncode(faacEncHandle hpEncoder,
+      * is produced or core lookahead delay is fully drained. */
+     do {
+         int realPerCh;          /* real (non-padded) input samples/ch in this frame */
+-        if (hEncoder->inputFifoFill >= frameSamplesPerCh)
++        if (FAAC_WHOLE_FRAMES)
++            realPerCh = flushing ? 0 : (int)frameSamplesPerCh;
++        else if (hEncoder->inputFifoFill >= frameSamplesPerCh)
+             realPerCh = (int)frameSamplesPerCh;           /* full frame ready */
+         else if (flushing && hEncoder->inputFifoFill > 0)
+             realPerCh = (int)hEncoder->inputFifoFill;     /* final partial frame */
+@@ -879,6 +902,12 @@ int faacEncEncode(faacEncHandle hpEncoder,
+                 /* start flushing*/
+                 memset(hEncoder->audioFIFO[channel][FIFO_AHEAD2], 0, FRAME_LEN * sizeof(float));
+             }
++            else if (FAAC_WHOLE_FRAMES)
++            {
++                /* LC, whole frames: convert the caller's frame in place. */
++                convertInput(hEncoder, inputBuffer, FRAME_LEN, channel,
++                             hEncoder->audioFIFO[channel][FIFO_AHEAD2]);
++            }
+             else
+             {
+                 /* LC: take one frame from the FIFO front (already float),
+@@ -906,7 +935,7 @@ int faacEncEncode(faacEncHandle hpEncoder,
+ 
+         /* Drop the consumed frame from the FIFO front (both the LC copy and the
+          * HE doHEAACFrame read the leading frameSamplesPerCh samples). */
+-        if (realPerCh > 0)
++        if (realPerCh > 0 && !FAAC_WHOLE_FRAMES)
+             consumeInputFifo(hEncoder, frameSamplesPerCh);
+ 
+         if (hEncoder->frameNum > LOOKAHEAD_DEPTH)

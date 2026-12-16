@@ -1,0 +1,115 @@
+Subject: Give the large working arrays an allocation class of their own
+
+All working state of a handle came from AllocMemory: the small state
+that every band of every quantiser pass reads and writes (the coder
+settings, the targets, the block-switch state) and the large arrays
+walked in order (the spectrum, the transform's work buffer and the
+codeword buffers, about three quarters of the total). A build that
+places memory by access pattern could not tell them apart, and the
+codeword buffers lay inside the coder state itself.
+
+The large arrays now come from AllocArray, which defaults to
+AllocMemory, and the codeword buffer of each channel is allocated at
+open instead of being part of CoderInfo. Placement only: the bitstream
+is unchanged.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/coder.h    |  5 +++--
+ libfaac/filtbank.c |  8 ++++----
+ libfaac/frame.c    |  5 +++++
+ libfaac/util.h     | 10 ++++++++++
+ 4 files changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/libfaac/coder.h b/libfaac/coder.h
+index 5fd0b6f..2989e97 100644
+--- a/libfaac/coder.h
++++ b/libfaac/coder.h
+@@ -122,8 +122,9 @@ typedef struct CoderInfo {
+     /* worst case: one codeword with two escapes per two spectral lines */
+ #define DATASIZE (3*FRAME_LEN/2)
+ 
+-    /* Escape suffixes need at most 21 bits; the top byte holds the length. */
+-    uint32_t s[DATASIZE];
++    /* Escape suffixes need at most 21 bits; the top byte holds the length.
++     * DATASIZE entries, allocated with AllocArray at open. */
++    uint32_t *s;
+     int datacnt;
+ } CoderInfo;
+ 
+diff --git a/libfaac/filtbank.c b/libfaac/filtbank.c
+index b3c9fd4..6a3eb26 100644
+--- a/libfaac/filtbank.c
++++ b/libfaac/filtbank.c
+@@ -114,11 +114,11 @@ int FilterBankInit(faacEncStruct* hEncoder)
+     unsigned int channel;
+ 
+     for (channel = 0; channel < hEncoder->numChannels; channel++) {
+-        hEncoder->freqBuff[channel] = (float*)AllocMemory(2*FRAME_LEN*sizeof(float));
++        hEncoder->freqBuff[channel] = (float*)AllocArray(2*FRAME_LEN*sizeof(float));
+         if (!hEncoder->freqBuff[channel]) return 0;
+     }
+ 
+-    hEncoder->gpsyInfo.sharedWorkBuffLong = (float*)AllocMemory(2*BLOCK_LEN_LONG*sizeof(float));
++    hEncoder->gpsyInfo.sharedWorkBuffLong = (float*)AllocArray(2*BLOCK_LEN_LONG*sizeof(float));
+     return hEncoder->gpsyInfo.sharedWorkBuffLong != NULL;
+ }
+ 
+@@ -127,10 +127,10 @@ void FilterBankEnd(faacEncStruct* hEncoder)
+     unsigned int channel;
+ 
+     for (channel = 0; channel < hEncoder->numChannels; channel++) {
+-        if (hEncoder->freqBuff[channel]) FreeMemory(hEncoder->freqBuff[channel]);
++        if (hEncoder->freqBuff[channel]) FreeArray(hEncoder->freqBuff[channel]);
+     }
+ 
+-    if (hEncoder->gpsyInfo.sharedWorkBuffLong) FreeMemory(hEncoder->gpsyInfo.sharedWorkBuffLong);
++    if (hEncoder->gpsyInfo.sharedWorkBuffLong) FreeArray(hEncoder->gpsyInfo.sharedWorkBuffLong);
+ }
+ 
+ /* Four ICS window sequences, ISO/IEC 13818-7 4.3.2.4.
+diff --git a/libfaac/frame.c b/libfaac/frame.c
+index 5aa598f..0d8823c 100644
+--- a/libfaac/frame.c
++++ b/libfaac/frame.c
+@@ -393,6 +393,9 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
+                 (float *)AllocMemory(MAX_SCFAC_BANDS * sizeof(float));
+             if (!hEncoder->coderInfo[ch].bandCache)
+                 return -1;
++            hEncoder->coderInfo[ch].s = (uint32_t *)AllocArray(DATASIZE * sizeof(uint32_t));
++            if (!hEncoder->coderInfo[ch].s)
++                return -1;
+         }
+     }
+ 
+@@ -721,6 +724,8 @@ int faacEncClose(faacEncHandle hpEncoder)
+             FreeMemory(hEncoder->peakSnap[channel]);
+         if (hEncoder->coderInfo[channel].bandCache)
+             FreeMemory(hEncoder->coderInfo[channel].bandCache);
++        if (hEncoder->coderInfo[channel].s)
++            FreeArray(hEncoder->coderInfo[channel].s);
+     }
+ 
+     if (hEncoder->sbrContext) {
+diff --git a/libfaac/util.h b/libfaac/util.h
+index 45869ab..4f1f798 100644
+--- a/libfaac/util.h
++++ b/libfaac/util.h
+@@ -76,6 +76,16 @@ static inline int clamp_int(int x, int lo, int hi)
+ #ifndef FreeTable
+ #define FreeTable(block) FreeMemory(block)
+ #endif
++/* AllocArray for the large working arrays of a handle (the spectrum, the
++ * transform's work buffer, the codeword buffers): read and written in
++ * order, so a build may place them apart from the small working state
++ * that every band of every pass touches. Defaults to AllocMemory. */
++#ifndef AllocArray
++#define AllocArray(size) AllocMemory(size)
++#endif
++#ifndef FreeArray
++#define FreeArray(block) FreeMemory(block)
++#endif
+ 
+ int GetSRIndex(unsigned int sampleRate);
+ unsigned int MaxBitrate(unsigned long sampleRate);

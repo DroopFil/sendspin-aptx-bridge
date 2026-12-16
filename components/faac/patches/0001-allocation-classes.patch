@@ -1,0 +1,86 @@
+Subject: Allocation classes for sample buffers and shared tables
+
+The encoder takes all of its memory through AllocMemory, so a build that
+wants the sample buffers in one kind of memory and the working state in
+another cannot tell them apart. On a small processor with a little fast
+internal RAM and a large RAM behind a cache, that forces either all of the
+state into the slow memory or all of the buffers into the scarce fast one.
+
+AllocBuffer and FreeBuffer now take the sample buffers (audioFIFO and the
+input FIFO), which are written once and read in order once per frame;
+AllocTable and FreeTable are there for the shared lookup tables. Both
+default to AllocMemory and FreeMemory, so a build that does not define
+them is unchanged. The bitstream does not change.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/frame.c |  8 ++++----
+ libfaac/util.h  | 19 +++++++++++++++++++
+ 2 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/libfaac/frame.c b/libfaac/frame.c
+index 68a5147..b60766e 100644
+--- a/libfaac/frame.c
++++ b/libfaac/frame.c
+@@ -353,7 +353,7 @@ int faacEncApplyConfig(faacEncStruct* hEncoder)
+         for (channel = 0; channel < hEncoder->numChannels; channel++)
+         {
+             hEncoder->inputFifo[channel] =
+-                (float *)AllocMemory(cap * sizeof(float));
++                (float *)AllocBuffer(cap * sizeof(float));
+             if (!hEncoder->inputFifo[channel]) return -1;
+         }
+         hEncoder->inputFifoCap  = cap;
+@@ -480,7 +480,7 @@ faacEncHandle faacEncOpen(unsigned long sampleRate,
+         hEncoder->coderInfo[channel].groups.len[0] = 1;
+ 
+         for (buf = 0; buf < 4; buf++) {
+-            hEncoder->audioFIFO[channel][buf] = (float*)AllocMemory(FRAME_LEN*sizeof(float));
++            hEncoder->audioFIFO[channel][buf] = (float*)AllocBuffer(FRAME_LEN*sizeof(float));
+             if (!hEncoder->audioFIFO[channel][buf])
+             {
+                 faacEncClose(hEncoder);
+@@ -638,10 +638,10 @@ int faacEncClose(faacEncHandle hpEncoder)
+         int buf;
+         for (buf = 0; buf < 4; buf++) {
+             if (hEncoder->audioFIFO[channel][buf])
+-                FreeMemory(hEncoder->audioFIFO[channel][buf]);
++                FreeBuffer(hEncoder->audioFIFO[channel][buf]);
+         }
+ 		if (hEncoder->inputFifo[channel])
+-			FreeMemory (hEncoder->inputFifo[channel]);
++			FreeBuffer (hEncoder->inputFifo[channel]);
+         if (hEncoder->peakSnap[channel])
+             FreeMemory(hEncoder->peakSnap[channel]);
+     }
+diff --git a/libfaac/util.h b/libfaac/util.h
+index fd936a3..9f92a94 100644
+--- a/libfaac/util.h
++++ b/libfaac/util.h
+@@ -58,6 +58,25 @@ static inline int clamp_int(int x, int lo, int hi)
+ #define FreeMemory(block) free(block)
+ #endif
+ 
++/* Allocation classes. Every block comes from one of three macros, so a build
++ * can place each class in the memory that suits its access pattern:
++ * AllocMemory for the working state every stage reads and writes,
++ * AllocBuffer for the sample buffers that are written once and read in order
++ * once per frame, AllocTable for the read-only lookup tables shared by every
++ * handle. Both new classes default to AllocMemory / FreeMemory. */
++#ifndef AllocBuffer
++#define AllocBuffer(size) AllocMemory(size)
++#endif
++#ifndef FreeBuffer
++#define FreeBuffer(block) FreeMemory(block)
++#endif
++#ifndef AllocTable
++#define AllocTable(size) AllocMemory(size)
++#endif
++#ifndef FreeTable
++#define FreeTable(block) FreeMemory(block)
++#endif
++
+ int GetSRIndex(unsigned int sampleRate);
+ unsigned int MaxBitrate(unsigned long sampleRate);
+ int CountLeadingZeros(unsigned int x);

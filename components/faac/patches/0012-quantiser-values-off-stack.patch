@@ -1,0 +1,90 @@
+Subject: Keep the quantised values off the stack
+
+The quantiser kept the quantised values of a channel (1024 ints, 4 KB)
+on the stack, with the codebook choice below it, which made the
+quantiser's path the deepest of the encode call; every task that runs
+the encoder had to carry that stack in internal RAM while an encoder
+is open.
+
+They now live in the window scratch the filter bank, block switching
+and the TNS fit already share; it is free while the quantiser runs. The
+test build that overwrites that scratch at the entry of each user
+(FAAC_POISON_SCRATCH) covers the quantiser too. The bitstream is
+unchanged.
+
+This patch contains lines of FAAC and is licensed, as FAAC is, under the
+GNU Lesser General Public License version 2.1 or later.
+---
+ libfaac/frame.c    | 4 +++-
+ libfaac/quantize.c | 8 ++++++--
+ libfaac/quantize.h | 4 +++-
+ 3 files changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/libfaac/frame.c b/libfaac/frame.c
+index e62c11d..c67b6aa 100644
+--- a/libfaac/frame.c
++++ b/libfaac/frame.c
+@@ -773,8 +773,10 @@ static int EncodePass(faacEncStruct *hEncoder, CoderInfo *coderInfo, unsigned in
+     unsigned int channel;
+ 
+     for (channel = 0; channel < numChannels; channel++) {
++        /* The window scratch is free here too (see TnsEncode): the
++           quantised values live there, not on the stack. */
+         BlocQuant(&coderInfo[channel], hEncoder->freqBuff[channel],
+-                  &(hEncoder->aacquantCfg));
++                  &(hEncoder->aacquantCfg), (int *)hEncoder->gpsyInfo.sharedWorkBuffLong);
+     }
+ 
+     /* A common window shares one max_sfb between the two channels. */
+diff --git a/libfaac/quantize.c b/libfaac/quantize.c
+index 976b494..e5305b2 100644
+--- a/libfaac/quantize.c
++++ b/libfaac/quantize.c
+@@ -23,6 +23,7 @@
+ #include <string.h>
+ #include "quantize.h"
+ #include "huff2.h"
++#include "util.h"
+ #include "huffdata.h"
+ #include "cpu_compute.h"
+ #include "stats.h"
+@@ -952,12 +953,14 @@ static void ResolveIntensityNoise(const CoderInfo *left, CoderInfo *right)
+     }
+ }
+ 
+-int BlocQuant(CoderInfo * __restrict coder, float * __restrict xr, AACQuantCfg *aacquantCfg)
++int BlocQuant(CoderInfo * __restrict coder, float * __restrict xr, AACQuantCfg *aacquantCfg,
++              int * __restrict work)
+ {
+     /* These arrays hold one group; MAX_SCFAC_BANDS spans all short groups. */
+     float target[NSFB_LONG];
+     BandEnergy be[NSFB_LONG];
+-    int qs[FRAME_LEN];
++    /* In the caller's scratch rather than on the stack (4 KB). */
++    int *qs = work;
+     int i, lastsf = SF_CHAIN_UNSET, qlen = 0;
+     float *gxr = xr;
+     int group_start = 0;
+@@ -973,6 +976,7 @@ int BlocQuant(CoderInfo * __restrict coder, float * __restrict xr, AACQuantCfg *
+     int reuse = 0;
+ 
+     assert_band_widths_align(coder);
++    ScratchPoison(work, FRAME_LEN * sizeof(int));
+ 
+     if (coder->bandCache)
+     {
+diff --git a/libfaac/quantize.h b/libfaac/quantize.h
+index c6e5abf..3867cde 100644
+--- a/libfaac/quantize.h
++++ b/libfaac/quantize.h
+@@ -66,7 +66,9 @@ enum {
+  * masking targets. */
+ void QuantizeConfigureBands(AACQuantCfg *cfg, const int *sfbOffsetLong, const int *sfbOffsetShort);
+ void ResetCoderSections(CoderInfo *coderInfo);
+-int BlocQuant(CoderInfo *coderInfo, float *xr, AACQuantCfg *aacquantCfg);
++/* `work`: scratch of FRAME_LEN ints, free for the call (the quantised
++ * values before Huffman coding). */
++int BlocQuant(CoderInfo *coderInfo, float *xr, AACQuantCfg *aacquantCfg, int *work);
+ void CalcBW(unsigned *bw, int rate, SR_INFO *sr, AACQuantCfg *aacquantCfg,
+             int *sfbOffsetShort, int *sfbOffsetLong);
+ void BlocGroup(CoderInfo *coderInfo, float *xr, CoderInfo *ci_r, float *xr_r, AACQuantCfg *cfg);
