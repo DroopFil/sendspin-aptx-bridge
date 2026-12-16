@@ -18,6 +18,11 @@ set(bt_source_srcs
 # bt_console.c, the Bluetooth part of the console's "bt" command, answers
 # through the console of components/config and stores the speaker address
 # and the link settings there.
+# The link policy (role reconnect, page limits, radio facts, the speaker's
+# record) exists only with the coexistence policy.
+if(CONFIG_BT_SOURCE_LINK_POLICY)
+    list(APPEND bt_source_srcs "bt_conn_policy.c" "bt_src_lp.c")
+endif()
 
 idf_component_register(
     SRCS ${bt_source_srcs}

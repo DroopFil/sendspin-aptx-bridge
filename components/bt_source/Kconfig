@@ -15,4 +15,21 @@ menu "Bluetooth A2DP source (bt_source)"
             stack's queue is already full, and an LDAC stream starts one
             level lower to make up for the later signal.
 
+    config BT_SOURCE_LINK_POLICY
+        bool "Link policy for the coexistence policy"
+        depends on BRIDGE_COEX_POLICY
+        default y
+        help
+            What the coexistence policy needs from the audio link: a limit
+            on the LDAC level with its reason, the radio facts of the link
+            (role, packet interval, octets and slots per level), a record
+            per speaker of what the policy learned, and the master role.
+            For the role, a link the speaker opened that stays slave is
+            dropped and paged again, before its stream starts or when its
+            audio is already breaking up; page scan is off while the
+            bridge pages its target; and pages toward an absent speaker
+            get shorter, rarer, and wait for the Wi-Fi stream's time-sync
+            bursts. Without the coexistence policy this option does not
+            exist and none of this is done.
+
 endmenu
