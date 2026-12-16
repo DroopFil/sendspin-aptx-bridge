@@ -185,6 +185,30 @@ target_link_libraries(ldac_host_io PUBLIC m)
 set_source_files_properties("${LDAC_DIR}/ldac_enc.c" "${LDAC_DIR}/port/ldac_state_pool.c"
     PROPERTIES COMPILE_OPTIONS "${HOST_COMPONENT_WARNINGS}")
 
+# components/ota/core: image checks, the confirmation rules, the access key,
+# the update port's parser and gate, the streaming update order; pure logic
+# without ESP-IDF;
+# the device side of components/ota is target-only.
+add_library(ota_core_host STATIC
+    "${FIRMWARE_COMPONENTS_DIR}/ota/core/ota_image.c"
+    "${FIRMWARE_COMPONENTS_DIR}/ota/core/ota_health.c"
+    "${FIRMWARE_COMPONENTS_DIR}/ota/core/ota_access.c"
+    "${FIRMWARE_COMPONENTS_DIR}/ota/core/ota_app_logic.c"
+    "${FIRMWARE_COMPONENTS_DIR}/ota/core/ota_trigger.c"
+    "${FIRMWARE_COMPONENTS_DIR}/ota/core/ota_stream.c")
+target_include_directories(ota_core_host PUBLIC
+    "${FIRMWARE_COMPONENTS_DIR}/ota/core")
+target_compile_options(ota_core_host PRIVATE -Wall -Wextra -Werror)
+
+# recovery/main: the pure part of the recovery image (why it runs, when it
+# tries an unconfirmed application again); the rest is target-only.
+add_library(rcv_core_host STATIC
+    "${FIRMWARE_ROOT}/recovery/main/rcv_start.c")
+target_include_directories(rcv_core_host PUBLIC
+    "${FIRMWARE_ROOT}/recovery/main")
+target_link_libraries(rcv_core_host PUBLIC ota_core_host)
+target_compile_options(rcv_core_host PRIVATE -Wall -Wextra -Werror)
+
 # --- Test groups --------------------------------------------------------------
 
 add_subdirectory(freeaptx)
@@ -194,6 +218,7 @@ add_subdirectory(config)
 add_subdirectory(speaker_ctl)
 add_subdirectory(tools)
 add_subdirectory(ldac)
+add_subdirectory(ota)
 add_subdirectory(board_modem)
 add_subdirectory(flac_stream)
 add_subdirectory(fastaead)
