@@ -12,6 +12,9 @@
 #                           (coex_policy_valve.c): start, steady, fallback,
 #                           thresholds, hysteresis; its use by the policy;
 #                           the drop guard and the tight state
+#   coex_policy.tt.<case>   test_coex_tt: tick-tock's decisions
+#                           (coex_policy_ttl.c) and the network task's
+#                           priority rule
 
 add_executable(test_coex_logic test_coex_logic.c)
 target_link_libraries(test_coex_logic PRIVATE coex_policy_host)
@@ -46,4 +49,12 @@ foreach(t first_start needs_clock below_up_mark rising fall_low fall_behind no_f
           policy_untouched dropg_clean dropg_sustained dropg_start dropg_return_hold dropg_off policy_dropg
           policy_dropg_held tight_enter_leave tight_bounded tight_yield policy_tight policy_tight_dropg)
     add_test(NAME coex_policy.valve.${t} COMMAND test_coex_valve ${t})
+endforeach()
+
+add_executable(test_coex_tt test_coex_tt.c)
+target_link_libraries(test_coex_tt PRIVATE coex_policy_host)
+target_compile_options(test_coex_tt PRIVATE -Wall -Wextra -Werror)
+
+foreach(t tcpip_prio tt_prefill tt_phase tt_lowwater tt_want)
+    add_test(NAME coex_policy.tt.${t} COMMAND test_coex_tt ${t})
 endforeach()

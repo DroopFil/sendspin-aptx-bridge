@@ -220,7 +220,8 @@ add_library(coex_policy_host STATIC
     ${coex_policy_logic_host_srcs}
     "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_valve.c"
     "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_text.c"
-    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_trace.c")
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_trace.c"
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_ttl.c")
 target_include_directories(coex_policy_host PUBLIC
     "${FIRMWARE_COMPONENTS_DIR}/coex_policy")
 target_compile_options(coex_policy_host PRIVATE -Wall -Wextra -Werror)
