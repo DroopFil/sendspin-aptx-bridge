@@ -24,6 +24,11 @@ if(CONFIG_BT_SOURCE_LINK_POLICY)
     list(APPEND bt_source_srcs "bt_conn_policy.c" "bt_src_lp.c")
 endif()
 
+# The stand-in link (development images).
+if(CONFIG_BT_SOURCE_STANDIN)
+    list(APPEND bt_source_srcs "bt_src_standin.c")
+endif()
+
 # Capability probe (development images): the stack's AVDTP Discover and Get
 # (All) Capabilities requests are wrapped so the raw answers can be read;
 # bt_capwrap.c includes the stack's private headers for that.

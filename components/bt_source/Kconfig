@@ -32,6 +32,25 @@ menu "Bluetooth A2DP source (bt_source)"
             bursts. Without the coexistence policy this option does not
             exist and none of this is done.
 
+    config BT_SOURCE_STANDIN
+        bool "Stand-in stream without a speaker (console: bt standin)"
+        depends on CODEC_LDAC
+        default n
+        help
+            A run-time switch, not stored, off at every start: "bt standin
+            on" runs the audio path as if a speaker had connected and
+            configured LDAC at 96 kHz, stereo, with a typical sink's MTU and
+            a link that carries 3 Mbit/s 5-slot packets. The application,
+            the Sendspin player and the coexistence policy get the same
+            codec, rate and state events and the same link facts as from
+            such a link; the stream task runs at its real pace, task and
+            priority with the real encoder, but every encoded packet is
+            counted and freed instead of being handed to the stack. No
+            page, scan, connection, bond or stored record is involved; the
+            reconnect to the stored speaker pauses while the stand-in runs
+            and resumes when it is switched off. For measuring the cost of
+            the audio path without the radio link. Not for released images.
+
     config BT_SOURCE_CAPPROBE
         bool "Capability probe (console: probe)"
         default n
