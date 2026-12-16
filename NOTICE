@@ -1,0 +1,26 @@
+sendspin-aptx-bridge
+Copyright 2026 Balázs Gyimesi
+
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+This product contains third-party software under its own licences; see
+THIRD_PARTY.md. Among them:
+
+- libldac (components/ldac), Apache License 2.0, Sony Corporation, and
+  files modified from it (components/ldac/port, components/ldac/patches).
+  Its NOTICE file reads:
+
+    ---------------
+     Certification
+    ---------------
+       Taking the certification process is required to use LDAC in your products.
+       For the detail of certification process, see the following URL:
+          https://www.sony.net/Products/LDAC/aosp/
+
+- A modified copy of the sync task of sendspin-cpp
+  (components/sendspin_player/sync_override), Apache License 2.0,
+  Copyright 2026 Sendspin Contributors.
+
+- libfreeaptx and an encoder derived from it (components/freeaptx) and FAAC
+  with this project's patches (components/faac), GNU Lesser General Public
+  License 2.1 or later.
