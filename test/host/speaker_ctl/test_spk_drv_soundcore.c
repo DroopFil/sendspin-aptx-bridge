@@ -469,14 +469,14 @@ static void test_write_bounds(void)
     uint8_t pl[16];
     const spk_request_t *row = spk_link_write_row(D, SPK_CAP_EQ_CURVE);
     v = bands(too_high, 9);
-    CHECK_EQ(row->encode(row, &v, pl, sizeof(pl)), 0);
+    CHECK_EQ(row->encode(row, &v, NULL, pl, sizeof(pl)), 0);
     v = bands(ok, 9);
-    CHECK_EQ(row->encode(row, &v, pl, sizeof(pl)), 9);
-    CHECK_EQ(row->encode(row, &v, pl, 8), 0);   /* no room */
+    CHECK_EQ(row->encode(row, &v, NULL, pl, sizeof(pl)), 9);
+    CHECK_EQ(row->encode(row, &v, NULL, pl, 8), 0);   /* no room */
     CHECK_EQ(pl[0], 6);
     row = spk_link_write_row(D, SPK_CAP_VOLUME);
     v = one(17);
-    CHECK_EQ(row->encode(row, &v, pl, sizeof(pl)), 0);
+    CHECK_EQ(row->encode(row, &v, NULL, pl, sizeof(pl)), 0);
 }
 
 static void test_presets_described(void)

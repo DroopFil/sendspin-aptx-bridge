@@ -43,6 +43,9 @@ typedef struct {
     void (*codecs_change)(void *ctx);
     /* After SPK_SET_RESTARTING: asks the channel to close, without waiting. May be NULL. */
     void (*drop_channel)(void *ctx);
+    /* After the read before the write: reads the row's guard_op if it has one and asks the row's blocked()
+     * (spk_request_t). The reason the write must not be sent, or NULL. May be NULL. */
+    const char *(*blocked)(void *ctx, const spk_request_t *row, const spk_setval_t *v);
 } spk_set_ops_t;
 
 /*
@@ -52,9 +55,13 @@ typedef struct {
  * the write: no echo is normal; the read-back decides (once more after
  * SPK_SET_RECHECK_MS when it shows another value). For a setting with
  * SPK_SET_F_RESTARTS, a channel that closes or falls silent after the
- * write was sent gives SPK_SET_RESTARTING, and the channel is dropped.
+ * write was sent gives SPK_SET_RESTARTING, and the channel is dropped;
+ * with SPK_SET_F_ACK_RESTARTS as well, so does the speaker's
+ * acknowledgement, without a read-back. A row whose blocked() gives a
+ * reason after the read before the write gets SPK_SET_BLOCKED, nothing
+ * sent; *why (may be NULL) receives the reason.
  */
 spk_set_result_t spk_set_sequence(const spk_set_ops_t *ops, const spk_request_t *row, const spk_request_t *rd,
-                                  const spk_setval_t *v);
+                                  const spk_setval_t *v, const char **why);
 
 #endif /* SPK_SET_H */

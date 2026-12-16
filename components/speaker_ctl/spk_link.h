@@ -25,6 +25,7 @@ typedef struct {
     uint32_t refused;               /* requests the gate turned down */
     uint8_t last_tx[SPK_TX_MAX];    /* the frame sent last, for the console */
     size_t last_tx_len;
+    uint8_t note[SPK_NOTE_MAX];     /* the state's driver notes, for a write's encoder (spk_state_t.note) */
 } spk_link_t;
 
 typedef enum {

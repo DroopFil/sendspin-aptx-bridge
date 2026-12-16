@@ -10,6 +10,7 @@ const char *spk_cap_name(spk_cap_t c)
 {
     static const char *const k_names[SPK_CAP_COUNT] = {
         "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve", "hq_codec", "firmware2",
+        "noise_mode",
     };
     return (unsigned)c < SPK_CAP_COUNT ? k_names[c] : "?";
 }
@@ -70,7 +71,7 @@ const char *spk_set_result_name(spk_set_result_t r)
 {
     static const char *const k_names[] = {
         "confirmed", "unconfirmed", "not-supported", "out-of-range", "no-link",
-        "no-state", "timeout", "refused", "failed", "restarting",
+        "no-state", "timeout", "refused", "failed", "restarting", "blocked",
     };
     return (unsigned)r < sizeof(k_names) / sizeof(k_names[0]) ? k_names[r] : "?";
 }
@@ -199,7 +200,7 @@ spk_send_t spk_link_send(spk_link_t *l, const spk_request_t *rq, const spk_setva
             l->refused++;
             return SPK_SEND_RANGE;
         }
-        plen = rq->encode(rq, v, payload, sizeof(payload));
+        plen = rq->encode(rq, v, l->note, payload, sizeof(payload));
         if (plen == 0 || plen > sizeof(payload)) {
             l->refused++;
             return SPK_SEND_RANGE;

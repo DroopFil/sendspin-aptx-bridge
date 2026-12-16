@@ -26,8 +26,11 @@ static bool gone(spk_io_t io)
 }
 
 spk_set_result_t spk_set_sequence(const spk_set_ops_t *ops, const spk_request_t *row, const spk_request_t *rd,
-                                  const spk_setval_t *v)
+                                  const spk_setval_t *v, const char **why)
 {
+    if (why) {
+        *why = NULL;
+    }
     if (ops == NULL || ops->request == NULL || ops->invalidate == NULL || ops->compare == NULL ||
         ops->delay == NULL || row == NULL || row->setting == NULL) {
         return SPK_SET_NOT_SUPPORTED;
@@ -50,6 +53,15 @@ spk_set_result_t spk_set_sequence(const spk_set_ops_t *ops, const spk_request_t 
             return SPK_SET_NO_STATE;
         }
     }
+    if (ops->blocked != NULL) {
+        const char *reason = ops->blocked(ops->ctx, row, v);
+        if (reason != NULL) {
+            if (why) {
+                *why = reason;
+            }
+            return SPK_SET_BLOCKED;
+        }
+    }
 
     /* Before the frame leaves: the speaker may drop the link at once, and the
      * next link's endpoints must not be chosen from what no longer holds. */
@@ -69,6 +81,12 @@ spk_set_result_t spk_set_sequence(const spk_set_ops_t *ops, const spk_request_t 
         r = restarts ? SPK_SET_RESTARTING : SPK_SET_TIMEOUT;
         goto done;
     case SPK_IO_OK:
+        if (restarts && (s->flags & SPK_SET_F_ACK_RESTARTS)) {
+            /* Acknowledged; the speaker restarts now and its state is read after it reconnects. */
+            r = SPK_SET_RESTARTING;
+            goto done;
+        }
+        break;
     case SPK_IO_TIMEOUT:   /* no echo is normal: the read-back decides */
     default:
         break;

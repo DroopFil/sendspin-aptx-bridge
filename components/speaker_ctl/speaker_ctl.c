@@ -89,11 +89,12 @@ static spk_ident_t s_ident;           /* the identification of this link */
 static const char *s_ident_why;       /* while not identified: why the last attempt decided nothing */
 static const spk_driver_t *s_drv;     /* chosen driver; NULL: no control (or not identified yet) */
 static const spk_match_t *s_rule;
+static const char *s_last_why;        /* the driver's reason for the last SPK_SET_BLOCKED; NULL none */
 static bool s_has_ctrl_uuid;          /* the service class s_rule matched: the channel is looked up by it */
 EXT_RAM_BSS_ATTR static uint8_t s_ctrl_uuid[16];
 EXT_RAM_BSS_ATTR static spk_identity_t s_id;
 EXT_RAM_BSS_ATTR static spk_state_t s_state;
-static const spk_driver_t *s_state_drv;   /* the driver whose replies the values of s_state are from */
+static const spk_driver_t *s_state_drv;   /* the driver whose replies the values and notes of s_state are from */
 
 /* Under s_run. */
 EXT_RAM_BSS_ATTR static bt_source_stats_t s_bt;
@@ -106,9 +107,10 @@ EXT_RAM_BSS_ATTR static char s_tx_hex[SPK_TX_MAX * 3 + 1];   /* the frame sent, 
 #endif
 
 /*
- * Under s_lock: the session now decodes with drv. Values decoded by
- * another driver are dropped (the model, from the identification, stays):
- * they would otherwise be shown with drv's labels and band frequencies.
+ * Under s_lock: the session now decodes with drv. Values and notes decoded
+ * by another driver are dropped (the model, from the identification,
+ * stays): they would otherwise be shown with drv's labels and band
+ * frequencies, and a write of drv would carry another driver's notes.
  */
 static void state_follow(const spk_driver_t *drv)
 {
@@ -118,6 +120,7 @@ static void state_follow(const spk_driver_t *drv)
     const spk_value_t model = s_state.v[SPK_CAP_MODEL];
     const uint32_t model_bit = s_state.valid & SPK_CAP_BIT(SPK_CAP_MODEL);
     memset(s_state.v, 0, sizeof(s_state.v));
+    memset(s_state.note, 0, sizeof(s_state.note));
     s_state.v[SPK_CAP_MODEL] = model;
     s_state.valid = model_bit;
     s_state_drv = drv;
@@ -548,6 +551,7 @@ static esp_err_t request(const spk_request_t *rq, const spk_setval_t *v, uint32_
         return ESP_ERR_INVALID_STATE;
     }
     spk_link_t link = { .drv = s_sess->drv, .tr = s_tr };
+    memcpy(link.note, s_state.note, sizeof(link.note));
     s_sess->pending = rq;
     s_sess->pending_done = false;
     xSemaphoreGive(s_lock);
@@ -803,6 +807,29 @@ static void set_drop_channel(void *ctx)
     }
 }
 
+/* The row's guard read (when it has one), then its blocked() on the notes of the state. */
+static const char *set_blocked(void *ctx, const spk_request_t *row, const spk_setval_t *v)
+{
+    (void)ctx;
+    if (row->blocked == NULL) {
+        return NULL;
+    }
+    if (row->guard_op != 0) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        const spk_driver_t *drv = s_sess ? s_sess->drv : NULL;
+        xSemaphoreGive(s_lock);
+        const spk_request_t *g = spk_link_read_row(drv, row->guard_op);
+        if (g == NULL || request(g, NULL, SPK_SET_REPLY_MS, NULL) != ESP_OK) {
+            return "the state this setting depends on could not be read";
+        }
+    }
+    uint8_t note[SPK_NOTE_MAX];
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memcpy(note, s_state.note, sizeof(note));
+    xSemaphoreGive(s_lock);
+    return row->blocked(row, v, note);
+}
+
 static const spk_set_ops_t k_set_ops = {
     .request = set_request,
     .invalidate = set_invalidate,
@@ -810,6 +837,7 @@ static const spk_set_ops_t k_set_ops = {
     .delay = set_delay,
     .codecs_change = set_codecs_change,
     .drop_channel = set_drop_channel,
+    .blocked = set_blocked,
 };
 
 static spk_set_result_t set_locked(spk_cap_t cap, const spk_setval_t *v)
@@ -840,7 +868,11 @@ static spk_set_result_t set_locked(spk_cap_t cap, const spk_setval_t *v)
     if (err != ESP_OK) {
         return SPK_SET_NO_LINK;
     }
-    spk_set_result_t r = spk_set_sequence(&k_set_ops, row, rd, v);
+    const char *why = NULL;
+    spk_set_result_t r = spk_set_sequence(&k_set_ops, row, rd, v, &why);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_last_why = why;
+    xSemaphoreGive(s_lock);
     spk_ctl_idle_arm();
     return r;
 }
@@ -854,10 +886,25 @@ spk_set_result_t speaker_ctl_set(spk_cap_t cap, const spk_setval_t *v)
         return SPK_SET_RANGE;
     }
     xSemaphoreTakeRecursive(s_run, portMAX_DELAY);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_last_why = NULL;
+    xSemaphoreGive(s_lock);
     spk_set_result_t r = set_locked(cap, v);
     xSemaphoreGiveRecursive(s_run);
-    ESP_LOGI(TAG, "set %s: %s", spk_cap_name(cap), spk_set_result_name(r));
+    const char *why = speaker_ctl_set_reason();
+    ESP_LOGI(TAG, "set %s: %s%s%s", spk_cap_name(cap), spk_set_result_name(r), why ? ": " : "", why ? why : "");
     return r;
+}
+
+const char *speaker_ctl_set_reason(void)
+{
+    if (s_lock == NULL) {
+        return NULL;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const char *why = s_last_why;
+    xSemaphoreGive(s_lock);
+    return why;
 }
 
 const spk_setting_t *speaker_ctl_setting(spk_cap_t cap)
@@ -919,6 +966,7 @@ void spk_ctl_get_state_of(const spk_driver_t *drv, spk_state_t *out)
         *out = s_state;
         if (drv != s_state_drv) {
             out->valid &= SPK_CAP_BIT(SPK_CAP_MODEL);   /* the values are another driver's */
+            memset(out->note, 0, sizeof(out->note));
         }
     }
     xSemaphoreGive(s_lock);

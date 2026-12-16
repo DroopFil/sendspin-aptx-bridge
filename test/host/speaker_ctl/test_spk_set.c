@@ -25,11 +25,18 @@ static const spk_choice_t k_modes[] = { { 0, "standard" }, { 2, "hq-a" }, { 5, "
 static const spk_setting_t k_mode = { .cap = SPK_CAP_HQ_CODEC, .kind = SPK_SET_KIND_CHOICE,
                                       .flags = SPK_SET_F_RESTARTS | SPK_SET_F_CODECS,
                                       .choices = k_modes, .n_choices = 3 };
+#if SPK_WRITE
+/* The same switch on a speaker that acknowledges the write before it restarts. */
+static const spk_setting_t k_mode_ack = { .cap = SPK_CAP_HQ_CODEC, .kind = SPK_SET_KIND_CHOICE,
+                                          .flags = SPK_SET_F_RESTARTS | SPK_SET_F_CODECS | SPK_SET_F_ACK_RESTARTS,
+                                          .choices = k_modes, .n_choices = 3 };
+#endif
 static const spk_setting_t k_vol = { .cap = SPK_CAP_VOLUME, .kind = SPK_SET_KIND_INT, .min = 0, .max = 10, .step = 1 };
 
 #if SPK_WRITE
-static size_t enc_one(const spk_request_t *rq, const spk_setval_t *v, uint8_t *out, size_t cap)
+static size_t enc_one(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *out, size_t cap)
 {
+    (void)note;
     if (cap < 1 || !spk_setting_check(rq->setting, v)) {
         return 0;
     }
@@ -70,6 +77,21 @@ static const spk_driver_t k_drv = {
     .build = build,
 };
 
+static const spk_request_t k_rows_ack[] = {
+    { .op = OP_STATE, .dir = SPK_REQ_READ, .caps = B(SPK_CAP_HQ_CODEC) | B(SPK_CAP_VOLUME), .label = "state" },
+#if SPK_WRITE
+    { .op = OP_MODE, .dir = SPK_REQ_WRITE, .caps = B(SPK_CAP_HQ_CODEC), .label = "mode", .setting = &k_mode_ack,
+      .encode = enc_one, .confirm_op = OP_STATE },
+#endif
+};
+
+static const spk_driver_t k_drv_ack = {
+    .name = "modes-ack",
+    .requests = k_rows_ack,
+    .n_requests = sizeof(k_rows_ack) / sizeof(k_rows_ack[0]),
+    .build = build,
+};
+
 /* --- The fake channel and speaker ------------------------------------------------ */
 
 /* What the speaker does with the frame at index n of F.at (the first frame is 0). */
@@ -83,6 +105,8 @@ typedef enum {
 typedef struct {
     act_t at[8];
     bool open;
+    bool echo;                  /* writes are acknowledged */
+    const spk_driver_t *drv;    /* the driver the link sends for */
     int mode, vol;              /* the speaker's state */
     bool state_valid;           /* what the last decoded reply left in the service's state */
     int seen_mode, seen_vol;
@@ -114,7 +138,7 @@ static spk_io_t f_request(void *ctx, const spk_request_t *rq, const spk_setval_t
     if (!F.open) {
         return SPK_IO_NO_CHANNEL;
     }
-    spk_link_t l = { .drv = &k_drv, .tr = &k_rec };
+    spk_link_t l = { .drv = F.drv ? F.drv : &k_drv, .tr = &k_rec };
     spk_send_t sr = spk_link_send(&l, rq, v, NULL);
     if (sr == SPK_SEND_REFUSED) {
         return SPK_IO_REFUSED;
@@ -142,7 +166,7 @@ static spk_io_t f_request(void *ctx, const spk_request_t *rq, const spk_setval_t
             F.open = false;
             return SPK_IO_CLOSED;
         }
-        return SPK_IO_TIMEOUT;   /* this speaker sends no echo */
+        return F.echo && a != ACT_IGNORE ? SPK_IO_OK : SPK_IO_TIMEOUT;   /* by default no echo */
     }
     if (a == ACT_SILENT) {
         return SPK_IO_TIMEOUT;
@@ -224,7 +248,7 @@ static spk_set_result_t set_mode(int id)
     v.v[0] = (int16_t)id;
     const spk_request_t *row = spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC);
     const spk_request_t *rd = row ? spk_link_read_row(&k_drv, row->confirm_op) : NULL;
-    return row ? spk_set_sequence(&k_ops, row, rd, &v) : SPK_SET_NOT_SUPPORTED;
+    return row ? spk_set_sequence(&k_ops, row, rd, &v, NULL) : SPK_SET_NOT_SUPPORTED;
 }
 
 static spk_set_result_t set_vol(int x)
@@ -233,7 +257,7 @@ static spk_set_result_t set_vol(int x)
     v.v[0] = (int16_t)x;
     const spk_request_t *row = spk_link_write_row(&k_drv, SPK_CAP_VOLUME);
     const spk_request_t *rd = row ? spk_link_read_row(&k_drv, row->confirm_op) : NULL;
-    return row ? spk_set_sequence(&k_ops, row, rd, &v) : SPK_SET_NOT_SUPPORTED;
+    return row ? spk_set_sequence(&k_ops, row, rd, &v, NULL) : SPK_SET_NOT_SUPPORTED;
 }
 
 /* --- Tests ------------------------------------------------------------------------ */
@@ -270,9 +294,9 @@ static void test_bounds(void)
     CHECK_EQ(set_mode(6), SPK_SET_RANGE);
     spk_setval_t two = { .n = 2 };
     two.v[0] = 2;
-    CHECK_EQ(spk_set_sequence(&k_ops, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, &two), SPK_SET_RANGE);
-    CHECK_EQ(spk_set_sequence(&k_ops, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, NULL), SPK_SET_RANGE);
-    CHECK_EQ(spk_set_sequence(NULL, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, &two), SPK_SET_NOT_SUPPORTED);
+    CHECK_EQ(spk_set_sequence(&k_ops, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, &two, NULL), SPK_SET_RANGE);
+    CHECK_EQ(spk_set_sequence(&k_ops, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, NULL, NULL), SPK_SET_RANGE);
+    CHECK_EQ(spk_set_sequence(NULL, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, &two, NULL), SPK_SET_NOT_SUPPORTED);
     CHECK_EQ(F.requests, 0);
     CHECK_EQ(s_sends, 0);
     CHECK_EQ(F.codec_clears, 0);
@@ -281,7 +305,7 @@ static void test_bounds(void)
     spk_request_t copy = k_rows[1];
     spk_setval_t v = { .n = 1 };
     v.v[0] = 2;
-    CHECK_EQ(spk_set_sequence(&k_ops, &copy, NULL, &v), SPK_SET_NOT_SUPPORTED);
+    CHECK_EQ(spk_set_sequence(&k_ops, &copy, NULL, &v, NULL), SPK_SET_NOT_SUPPORTED);
     CHECK_EQ(s_sends, 0);
 #endif
 }
@@ -384,13 +408,72 @@ static void test_without_confirming_read(void)
     fake_reset();
     spk_setval_t v = { .n = 1 };
     v.v[0] = 2;
-    CHECK_EQ(spk_set_sequence(&k_ops, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, &v), SPK_SET_UNCONFIRMED);
+    CHECK_EQ(spk_set_sequence(&k_ops, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, &v, NULL), SPK_SET_UNCONFIRMED);
     CHECK_EQ(F.frames, 1);
     CHECK_EQ(F.codec_clears, 1);
     fake_reset();
     F.at[0] = ACT_CLOSE;
-    CHECK_EQ(spk_set_sequence(&k_ops, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, &v), SPK_SET_RESTARTING);
+    CHECK_EQ(spk_set_sequence(&k_ops, spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC), NULL, &v, NULL), SPK_SET_RESTARTING);
     CHECK_EQ(F.drops, 1);
+}
+
+/* A speaker that acknowledges the write and then restarts: the acknowledgement is the result, nothing more
+ * is sent; without the acknowledgement the read-back decides as before. */
+static void test_ack_restarts(void)
+{
+    fake_reset();
+    F.drv = &k_drv_ack;
+    F.echo = true;
+    spk_setval_t v = { .n = 1 };
+    v.v[0] = 2;
+    const spk_request_t *row = spk_link_write_row(&k_drv_ack, SPK_CAP_HQ_CODEC);
+    const spk_request_t *rd = spk_link_read_row(&k_drv_ack, OP_STATE);
+    CHECK_EQ(spk_set_sequence(&k_ops, row, rd, &v, NULL), SPK_SET_RESTARTING);
+    CHECK_EQ(F.frames, 2);   /* the read before and the write */
+    CHECK_EQ(F.ops[1], OP_MODE);
+    CHECK_EQ(F.codec_clears, 1);
+    CHECK_EQ(F.frames_at_clear, 1);
+    CHECK_EQ(F.drops, 1);
+    /* No acknowledgement: read back as for any other write. */
+    fake_reset();
+    F.drv = &k_drv_ack;
+    CHECK_EQ(spk_set_sequence(&k_ops, row, rd, &v, NULL), SPK_SET_CONFIRMED);
+    CHECK_EQ(F.frames, 3);
+    /* A setting without the flag that is acknowledged is read back too. */
+    fake_reset();
+    F.echo = true;
+    CHECK_EQ(set_mode(5), SPK_SET_CONFIRMED);
+    CHECK_EQ(F.frames, 3);
+}
+
+/* A state that forbids the value: nothing sent after the read before, with the driver's reason. */
+static const char *f_blocked(void *ctx, const spk_request_t *row, const spk_setval_t *v)
+{
+    (void)ctx;
+    (void)row;
+    return v->v[0] == 5 ? "synthetic reason" : NULL;
+}
+
+static void test_blocked(void)
+{
+    spk_set_ops_t ops = k_ops;
+    ops.blocked = f_blocked;
+    const spk_request_t *row = spk_link_write_row(&k_drv, SPK_CAP_HQ_CODEC);
+    const spk_request_t *rd = spk_link_read_row(&k_drv, OP_STATE);
+    spk_setval_t v = { .n = 1 };
+    v.v[0] = 5;
+    fake_reset();
+    const char *why = NULL;
+    CHECK_EQ(spk_set_sequence(&ops, row, rd, &v, &why), SPK_SET_BLOCKED);
+    CHECK(why != NULL && strcmp(why, "synthetic reason") == 0);
+    CHECK_EQ(F.frames, 1);   /* the read before only */
+    CHECK_EQ(F.codec_clears, 0);
+    CHECK(strcmp(spk_set_result_name(SPK_SET_BLOCKED), "blocked") == 0);
+    /* Another value passes, and the reason is cleared. */
+    fake_reset();
+    v.v[0] = 2;
+    CHECK_EQ(spk_set_sequence(&ops, row, rd, &v, &why), SPK_SET_CONFIRMED);
+    CHECK(why == NULL);
 }
 
 /* The names the console and the page show. */
@@ -426,6 +509,8 @@ static const struct {
     { "restart_at_readback", test_restart_at_readback, true },
     { "refused", test_refused, true },
     { "without_confirming_read", test_without_confirming_read, true },
+    { "ack_restarts", test_ack_restarts, true },
+    { "blocked", test_blocked, true },
     { "names", test_names, false },
     { "readonly", test_readonly, false },
 };

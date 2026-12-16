@@ -94,6 +94,9 @@ const spk_setting_t *speaker_ctl_setting(spk_cap_t cap);
  */
 spk_set_result_t speaker_ctl_set(spk_cap_t cap, const spk_setval_t *v);
 
+/* After speaker_ctl_set() gave SPK_SET_BLOCKED: the driver's reason, a static text; NULL otherwise. */
+const char *speaker_ctl_set_reason(void);
+
 #ifdef __cplusplus
 }
 #endif

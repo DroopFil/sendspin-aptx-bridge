@@ -25,6 +25,7 @@ typedef enum {
     SPK_CAP_EQ_CURVE,    /* LIST: gain per band in tenths of a dB; the driver gives the band frequencies */
     SPK_CAP_HQ_CODEC,    /* INT: the speaker's own codec mode (which codecs it offers); a choice the driver names */
     SPK_CAP_FIRMWARE2,   /* TEXT: a second firmware version, for a device of two parts that reports two */
+    SPK_CAP_NOISE_MODE,  /* INT: noise control (cancelling, transparency, off); a choice the driver names */
     SPK_CAP_COUNT
 } spk_cap_t;
 
@@ -68,15 +69,21 @@ typedef struct {
     };
 } spk_value_t;
 
+#define SPK_NOTE_MAX 12u
+
 typedef struct {
     uint32_t supported;   /* capabilities the driver can read */
     uint32_t settable;    /* capabilities the driver has a write row for */
     uint32_t valid;       /* capabilities that hold a value in v[] */
     spk_value_t v[SPK_CAP_COUNT];
+    /* The driver's own notes from replies that a write depends on (fields it must carry over, a state that
+     * forbids a write); its layout is the driver's, all zero meaning "nothing noted". Cleared with the
+     * state, never shown. */
+    uint8_t note[SPK_NOTE_MAX];
 } spk_state_t;
 
-/* "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve", "hq_codec", "firmware2"; "?"
- * otherwise. */
+/* "model", "firmware", "serial", "battery", "volume", "eq_preset", "eq_curve", "hq_codec", "firmware2",
+ * "noise_mode"; "?" otherwise. */
 const char *spk_cap_name(spk_cap_t c);
 
 /* "battery", "left", "right", "case"; "?" otherwise. */
@@ -120,6 +127,11 @@ typedef struct {
  */
 #define SPK_SET_F_RESTARTS  0x01u
 #define SPK_SET_F_CODECS    0x02u
+/*   SPK_SET_F_ACK_RESTARTS  with SPK_SET_F_RESTARTS: the speaker acknowledges the
+ *                       write and then restarts, so the acknowledgement is the
+ *                       result (RESTARTING) and no read-back is sent; the
+ *                       value is read by the first query after it reconnects. */
+#define SPK_SET_F_ACK_RESTARTS 0x04u
 
 typedef struct {
     uint8_t cap;                    /* spk_cap_t */
@@ -151,6 +163,8 @@ typedef enum {
     SPK_SET_FAILED,          /* could not be sent: transport error or no memory */
     SPK_SET_RESTARTING,      /* sent; a setting with SPK_SET_F_RESTARTS whose channel closed or fell silent
                               * before the read-back: the next query after the speaker reconnects reads it */
+    SPK_SET_BLOCKED,         /* the speaker's current state forbids this value (the driver gives the reason);
+                              * nothing sent */
 } spk_set_result_t;
 
 /* "confirmed", "unconfirmed", "not-supported", ..., "restarting"; "?" otherwise. */

@@ -90,8 +90,9 @@ static const spk_setting_t k_set_curve = {
 };
 
 /* One octet: the volume step or the preset id, both checked against the row's own setting. */
-static size_t encode_octet(const spk_request_t *rq, const spk_setval_t *v, uint8_t *out, size_t cap)
+static size_t encode_octet(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *out, size_t cap)
 {
+    (void)note;
     if (cap < 1 || !spk_setting_check(rq->setting, v) || v->v[0] < 0 || v->v[0] > 0xFF) {
         return 0;
     }
@@ -100,8 +101,9 @@ static size_t encode_octet(const spk_request_t *rq, const spk_setval_t *v, uint8
 }
 
 /* Nine octets: each band's gain in dB plus 6. */
-static size_t encode_curve(const spk_request_t *rq, const spk_setval_t *v, uint8_t *out, size_t cap)
+static size_t encode_curve(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *out, size_t cap)
 {
+    (void)note;
     if (cap < EQ_BANDS || !spk_setting_check(rq->setting, v) || v->n != EQ_BANDS) {
         return 0;
     }

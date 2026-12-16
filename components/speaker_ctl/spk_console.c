@@ -598,8 +598,12 @@ static void do_set(const char *sub, spk_cap_t cap, int argc, char **argv)
         [SPK_SET_FAILED] = "could not be sent",
         [SPK_SET_RESTARTING] = "sent; the speaker restarts or drops the link, the value is read again "
                                "after it reconnects",
+        [SPK_SET_BLOCKED] = "the speaker's current state does not allow it; nothing sent",
     };
     const char *text = (unsigned)r < sizeof(k_text) / sizeof(k_text[0]) ? k_text[r] : "?";
+    if (r == SPK_SET_BLOCKED && speaker_ctl_set_reason() != NULL) {
+        text = speaker_ctl_set_reason();
+    }
     cfg_console_reply(r == SPK_SET_CONFIRMED || r == SPK_SET_UNCONFIRMED || r == SPK_SET_RESTARTING,
                       "spk %s: %s %s: %s", sub,
                       spk_cap_name(cap), spk_set_result_name(r), text);

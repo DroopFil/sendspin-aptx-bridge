@@ -62,7 +62,7 @@ foreach(t parse_device_info short_payload decode_out_of_range eq_helpers explain
     add_test(NAME speaker_ctl.${t} COMMAND test_spk_drv_soundcore ${t})
 endforeach()
 
-foreach(t build_request layout_offset4 layout_offset6 layout_rejected bad_sum notifications cells_uniform
+foreach(t build_request full_state ldac_read ldac_write ldac_blocked noise_write layout_offset4 layout_offset6 layout_rejected bad_sum notifications cells_uniform
           match_real_list)
     add_test(NAME speaker_ctl.earbuds_${t} COMMAND test_spk_drv_soundcore_earbuds ${t})
 endforeach()
@@ -74,7 +74,7 @@ foreach(t gate_table_rows gate_forged_rows gate_out_of_range driver_without_writ
 endforeach()
 
 foreach(t plain bounds nothing_sent_without_state restart_at_write restart_at_readback refused
-          without_confirming_read names readonly)
+          without_confirming_read ack_restarts blocked names readonly)
     add_test(NAME speaker_ctl.set_${t} COMMAND test_spk_set ${t})
     add_test(NAME speaker_ctl.readonly.set_${t} COMMAND test_spk_set_ro ${t})
 endforeach()

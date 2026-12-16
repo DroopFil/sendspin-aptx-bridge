@@ -42,9 +42,16 @@ struct spk_request {
     const char *label;    /* for the console */
     /* Write rows only. */
     const spk_setting_t *setting;   /* what may be set and its bounds */
-    /* Turns v into the payload; checks v against rq->setting first. 0: out of bounds or no room. */
-    size_t (*encode)(const spk_request_t *rq, const spk_setval_t *v, uint8_t *payload, size_t cap);
+    /* Turns v into the payload; checks v against rq->setting first. note: the state's driver notes
+     * (spk_state_t.note), for fields the write carries over. 0: out of bounds, no room, or a field it
+     * needs is not noted. */
+    size_t (*encode)(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *payload,
+                     size_t cap);
     uint16_t confirm_op;  /* op of the read row whose reply shows the value set; 0: none */
+    /* Optional: the reason the current state forbids writing v, or NULL when it may be written. Called with
+     * the notes after the read before the write and after guard_op's reply. */
+    const char *(*blocked)(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note);
+    uint16_t guard_op;    /* op of a read row whose reply blocked() and encode() rely on; 0: none */
 };
 
 /*

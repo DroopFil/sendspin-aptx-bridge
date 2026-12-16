@@ -86,8 +86,9 @@ static const spk_setting_t k_fake_vol = {
     .cap = SPK_CAP_VOLUME, .kind = SPK_SET_KIND_INT, .min = 0, .max = 30, .step = 2,
 };
 
-static size_t fake_encode(const spk_request_t *rq, const spk_setval_t *v, uint8_t *out, size_t cap)
+static size_t fake_encode(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *out, size_t cap)
 {
+    (void)note;
     if (cap < 1 || !spk_setting_check(rq->setting, v)) {
         return 0;
     }
@@ -96,8 +97,9 @@ static size_t fake_encode(const spk_request_t *rq, const spk_setval_t *v, uint8_
 }
 
 /* An encoder that claims more octets than its buffer holds. */
-static size_t lying_encode(const spk_request_t *rq, const spk_setval_t *v, uint8_t *out, size_t cap)
+static size_t lying_encode(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *out, size_t cap)
 {
+    (void)note;
     (void)rq;
     (void)v;
     (void)out;
@@ -105,8 +107,9 @@ static size_t lying_encode(const spk_request_t *rq, const spk_setval_t *v, uint8
 }
 
 /* An encoder that checks nothing: the gate's own check must hold the bounds. */
-static size_t careless_encode(const spk_request_t *rq, const spk_setval_t *v, uint8_t *out, size_t cap)
+static size_t careless_encode(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *out, size_t cap)
 {
+    (void)note;
     (void)rq;
     (void)cap;
     out[0] = (uint8_t)v->v[0];
@@ -114,12 +117,13 @@ static size_t careless_encode(const spk_request_t *rq, const spk_setval_t *v, ui
 }
 
 /* An encoder whose own check is stricter than the description: odd steps above 20 refused. */
-static size_t strict_encode(const spk_request_t *rq, const spk_setval_t *v, uint8_t *out, size_t cap)
+static size_t strict_encode(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *out, size_t cap)
 {
+    (void)note;
     if (v->v[0] > 20) {
         return 0;
     }
-    return fake_encode(rq, v, out, cap);
+    return fake_encode(rq, v, note, out, cap);
 }
 
 static const spk_request_t k_fake_rows[] = {
@@ -189,7 +193,14 @@ static void test_gate_table_rows(void)
                 CHECK_EQ(spk_link_send(&l, rq, NULL, NULL), SPK_SEND_REFUSED);   /* a write needs a value */
                 CHECK_EQ(s_sends, 0);
                 spk_setval_t v = valid_value(rq->setting);
-                CHECK_EQ(spk_link_send(&l, rq, &v, NULL), SPK_SEND_OK);
+                spk_send_t sr = spk_link_send(&l, rq, &v, NULL);
+                if (sr == SPK_SEND_RANGE) {
+                    /* An encoder that carries fields over from the state's notes builds nothing
+                     * without them (the link holds none here): refused, never sent. */
+                    CHECK_EQ(s_sends, 0);
+                    continue;
+                }
+                CHECK_EQ(sr, SPK_SEND_OK);
                 CHECK_EQ(s_sends, 1);
                 /* The frame carries the code and a payload. */
                 CHECK(s_sent_len > 9);
@@ -200,7 +211,7 @@ static void test_gate_table_rows(void)
         }
     }
     CHECK(reads_sent > 0);
-    CHECK_EQ(writes_sent, SPK_WRITE ? 3 : 0);
+    CHECK(SPK_WRITE ? writes_sent >= 4 : writes_sent == 0);
 
     /* The read rows of the first driver send exactly the fixture octets. */
     spk_link_t l = { .drv = &spk_drv_soundcore, .tr = &k_rec };
@@ -526,8 +537,9 @@ static const spk_setting_t k_alt_preset = { .cap = SPK_CAP_EQ_PRESET, .kind = SP
 static const spk_setting_t k_alt_curve = { .cap = SPK_CAP_EQ_CURVE, .kind = SPK_SET_KIND_BANDS, .min = -120,
                                            .max = 120, .step = 5, .band_hz = k_alt_hz, .n_bands = 5 };
 
-static size_t alt_enc_preset(const spk_request_t *rq, const spk_setval_t *v, uint8_t *out, size_t cap)
+static size_t alt_enc_preset(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *out, size_t cap)
 {
+    (void)note;
     if (cap < 2 || !spk_setting_check(rq->setting, v)) {
         return 0;
     }
@@ -536,8 +548,9 @@ static size_t alt_enc_preset(const spk_request_t *rq, const spk_setval_t *v, uin
     return 2;
 }
 
-static size_t alt_enc_curve(const spk_request_t *rq, const spk_setval_t *v, uint8_t *out, size_t cap)
+static size_t alt_enc_curve(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note, uint8_t *out, size_t cap)
 {
+    (void)note;
     if (cap < 5 || !spk_setting_check(rq->setting, v)) {
         return 0;
     }
