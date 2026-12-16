@@ -20,6 +20,7 @@ idf_component_register(
         codec
         ldac
         esp_coex
+        coex_policy
         audio_pipe
         config
         sendspin_player

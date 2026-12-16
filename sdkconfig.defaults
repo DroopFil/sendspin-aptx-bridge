@@ -207,32 +207,63 @@ CONFIG_LWIP_EXTRA_IRAM_OPTIMIZATION=n
 # --- Coexistence ------------------------------------------------------------
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 
-# Wi-Fi buffers: the audio stream needs about 1 Mbit/s, far below what the
-# driver defaults are sized for. These are the ESP-IDF values for a board
-# without PSRAM; with PSRAM ESP-IDF would otherwise raise them, and the
-# static RX buffers must be in internal (DMA-capable) RAM, so a larger count
-# costs internal heap that the radio stacks need.
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
-CONFIG_ESP_WIFI_RX_BA_WIN=6
-# Static Wi-Fi TX buffers (internal RAM, about 1.6 KB each, allocated at
-# init; ESP-IDF forces static TX buffers with PSRAM). The player sends
-# little: TCP acknowledgements and short protocol messages. Packets beyond
-# the static buffers wait in the TX cache queue.
-CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
-
-# TCP receive side. The audio and the time-sync messages share one TCP
-# connection, so a reply waits behind every byte of audio queued before it.
-# With the lwIP defaults (a 4-segment window, a 6-entry socket mailbox) the
-# receiver can take little more than the audio rate while the radio is
-# shared with Bluetooth: the server's backlog grows, time-sync replies come
-# back too late to be used, clock sync is lost, and the player's buffer runs
-# dry. A window of about 32 KB and a mailbox large enough to hold it let the
-# connection run well ahead of real time, so the server-side backlog drains
-# and replies come back promptly. The window's segments sit in Wi-Fi RX
-# buffers, which are in PSRAM.
-CONFIG_LWIP_TCP_WND_DEFAULT=32768
-CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
-CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+# --- Network block of the coexistence policy -----------------------------
+# The policy's own table gives Wi-Fi one window per several beacon
+# intervals, and the access point holds the station's frames in between.
+# The audio of one such period must fit into the TCP receive window, or
+# each window delivers only a window's worth and the stream falls behind
+# its rate without a lost segment; for periods of three and four beacon
+# intervals that needs window scaling, which ESP-IDF allows only with
+# Wi-Fi and lwIP buffers in external RAM (CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP
+# above). The window also lets the connection run well ahead of real time
+# after a delivery gap, so that the server's backlog drains and the
+# time-sync replies, which share the connection with the audio, come back
+# promptly. The mailboxes hold a full window's segments. The recovery image has no
+# external RAM for buffers and sets its own, smaller values.
+CONFIG_LWIP_WND_SCALE=y
+CONFIG_LWIP_TCP_RCV_SCALE=2
+CONFIG_LWIP_TCP_WND_DEFAULT=245760
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=256
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=256
+# The dynamic receive buffers (external RAM, one per frame): a received
+# segment keeps its driver buffer until the application has read it, and
+# out-of-order segments behind a gap keep theirs as well. With fewer
+# buffers than a window's segments plus the unread data, the driver runs
+# out, drops every frame including the retransmission that would close the
+# gap, and the connection stalls until a receive times out.
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=256
+# Selective acknowledgements. A Wi-Fi phase that ends while a window's
+# burst is still on its way loses the tail of the burst at once, often
+# dozens of segments. Without SACK the sender learns of one gap per round
+# trip and repairs one segment at a time, while nothing new arrives and
+# the stream's lead drains; with SACK it repairs every gap in one round
+# trip.
+CONFIG_LWIP_TCP_SACK_OUT=y
+# A larger block-acknowledgement window lets the access point send larger
+# aggregates, which shortens the burst; ESP-IDF recommends at least as many
+# static receive buffers as that window. The static buffers are internal
+# (DMA-capable) RAM, about 1.6 KB each, a cost taken from the internal heap
+# the radio stacks also need.
+CONFIG_ESP_WIFI_RX_BA_WIN=16
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
+# Static TX buffers (internal RAM, allocated at init; ESP-IDF forces static
+# TX buffers with PSRAM). Under an own table the station may transmit only
+# inside its Wi-Fi phase; the acknowledgements the receive path produces in
+# between wait in TX buffers. When they run out, the driver refuses the
+# next transmissions, acknowledgements are lost, and the sender falls back
+# to timer retransmissions: seconds without new audio.
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=12
+# Coexistence power management stays off: it does not release the phase
+# early, and the policy's arithmetic assumes the station holds its window.
+CONFIG_ESP_COEX_POWER_MANAGEMENT=n
+# The network task pinned to core 0. The policy raises its priority while
+# an own table is in force (BRIDGE_COEX_POLICY_TCPIP_PRIO), above the
+# Bluetooth stream task; unpinned, the scheduler would run it on core 1 as
+# well, where it preempts the encoder in the middle of a packet and packets
+# leave late. On core 0 it shares the core with the Wi-Fi and Bluetooth
+# host tasks it works with anyway. Affinity is a build setting, so this also
+# holds for streams on the library's table.
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
 
 # --- Sendspin ---------------------------------------------------------------
 # Roles: player (audio) and controller (speaker buttons). The others cost

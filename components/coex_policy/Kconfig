@@ -1,0 +1,128 @@
+menu "Coexistence policy"
+
+    config BRIDGE_COEX_POLICY
+        bool "Per-stream Bluetooth/Wi-Fi coexistence policy"
+        depends on ESP_COEX_SW_COEXIST_ENABLE && BT_ENABLED
+        default y
+        select SENDSPIN_PLAYER_SYNC_COUNTERS
+        select AUDIO_PIPE_LOW_WATER
+        help
+            Decides per audio stream whether the coexistence library's own
+            scheme carries it, installs an own scheme table (one Wi-Fi
+            window per several beacon intervals) for streams that need
+            one, and lowers the LDAC level where neither is enough. An own
+            table needs the network settings of sdkconfig.defaults (TCP
+            window scaling, the receive buffers and mailboxes, SACK). Off:
+            the component compiles nothing and no wrapper is linked. On, it also turns on the counters it reads
+            from the Sendspin player (time-sync health) and the audio pipe
+            (low-water mark).
+
+    config BRIDGE_COEX_POLICY_TABLE
+        bool "Own scheme table"
+        depends on BRIDGE_COEX_POLICY
+        default y
+        help
+            Installs the own table and reads the scheme's restarts and the
+            station's received frames through link-time wrappers. Compiled
+            only when the closed archives of the ESP-IDF in use are the
+            ones tools/ci/idf-libs.sha256 records; otherwise, and with this
+            option off, the policy still decides but can only keep the
+            library's table and limit the level (reason "guard").
+
+    config BRIDGE_COEX_POLICY_LEAD
+        bool "Shorter phase-end lead while an own table is in force"
+        depends on BRIDGE_COEX_POLICY_TABLE
+        default y
+        help
+            While an own table is in force, the Wi-Fi library's running
+            phase-end lead is shortened after checking its layout, and put
+            back when the table goes. Off: the library's lead is never
+            written and the arithmetic uses its value.
+
+    config BRIDGE_COEX_POLICY_TCPIP_PRIO
+        bool "Network task at priority 22 while an own table is in force"
+        depends on BRIDGE_COEX_POLICY_TABLE
+        default y
+        help
+            While an own table is in force the access point delivers a
+            whole period's audio in one burst per Wi-Fi window. At its
+            configured priority (LWIP_TCPIP_TASK_PRIO) the network task
+            then processes the received segments late under the audio and
+            Bluetooth host tasks: unacknowledged data piles up, the window
+            closes, and Bluetooth packets are refused. With this option
+            the task runs at priority 22, below the Wi-Fi task and the
+            Bluetooth controller (23), for exactly as long as an own table
+            is in force, and goes back to its configured priority when the
+            table goes. Streams on the library's table run as without the
+            option, so the streams that need no policy are not changed.
+            The CX line shows the task's priority (tcpip=), the status
+            line tcpip=22 while it is raised.
+
+    config BRIDGE_COEX_POLICY_TRACE
+        bool "Trace line of the policy"
+        depends on BRIDGE_COEX_POLICY
+        default n
+        help
+            One CXT line per second with the sample and the action, for
+            replaying captures through the policy on the host
+            (tools/coex_replay.py).
+
+    config BRIDGE_COEX_POLICY_TRACE_RECORDS
+        int "Records the trace keeps until a reader logs them"
+        depends on BRIDGE_COEX_POLICY_TRACE
+        range 0 1024
+        default 32
+        help
+            The trace is kept as binary records in a ring in external RAM
+            (about 200 bytes each); the statistics line (every ten seconds)
+            and the console command `coex trace` turn them into the CXT and
+            CXE lines. One record per second and one per event: the ring
+            must hold the records of more than one statistics period, or
+            the oldest are lost (and counted). 0 compiles the trace out.
+
+    config BRIDGE_COEX_POLICY_TRACE_BOOT
+        bool "Trace on from the start"
+        depends on BRIDGE_COEX_POLICY_TRACE
+        default n
+        help
+            The trace runs from the policy's start instead of from the
+            first `coex trace on`, so that every capture of a test build
+            holds the events of its streams (start, plan changes) and the
+            host replay can follow the policy from a known state. On in
+            the development overlay "coextest".
+
+    config BRIDGE_COEX_POLICY_TEST_GUARDS
+        bool "Test switches: force a guard to fail, force the level of a hold"
+        depends on BRIDGE_COEX_POLICY_TABLE
+        default n
+        help
+            For board tests only (overlay "coextest"): lets a
+            diagnostic command make one guard of the radio part see a
+            failing reading (self-check, read-back, behaviour, watch), so
+            that each failure path can be shown to end on the library's
+            table, and lets `coex hold` force the LDAC level
+            together with the table, so that a forced run can show a level
+            the decision refuses. Not for released images.
+
+    config BRIDGE_COEX_POLICY_TICKTOCK
+        bool "Tick-tock on the proven table of a high-rate link"
+        depends on BRIDGE_COEX_POLICY_TABLE
+        default y
+        help
+            While the proven own table of a link above 48 kHz is in force,
+            the encoder sends packets it prepared before each Wi-Fi window
+            and prepares none inside it, and the decoder's hand-off to the
+            encoder's pipe waits until the window has closed, so that the
+            processor serves the reception while the window is open; lwIP's
+            network task runs on core 1 at its configured priority meanwhile
+            and returns to its own core afterwards. The encoder still works
+            inside the window when fewer than two packets are ready, the
+            decoder when the pipe runs low (both counted, TT line with the
+            statistics, "coex ticktock"). The protocol task is never held.
+            Streams at 44.1 and 48 kHz and every other state of the policy
+            are unchanged. Costs a FreeRTOS hook of one comparison per task
+            switch-out (forced into the kernel), a few dozen octets of static internal RAM, and for a stream
+            above 48 kHz a ring of 16 packet slots (256 octets) and the
+            packets prepared ahead.
+
+endmenu

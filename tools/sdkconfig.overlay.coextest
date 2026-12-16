@@ -1,0 +1,11 @@
+# Overlay "coextest" (development): the test switches of the coexistence
+# policy. Not for released images.
+#   idf.py -B build-coextest-wrover -DOVERLAY=coextest -DCOEX_POLICY_LIBS_STRICT=ON build
+# Lets `coex force` make one guard see a failing reading,
+# `coex recheck` run the self-check again, and `coex hold N PCT [s] LEVEL`
+# force the LDAC level together with the table, so that a forced run can
+# show a level the decision refuses. The trace runs from the start, so
+# that every capture can be replayed on the host.
+CONFIG_BRIDGE_COEX_POLICY_TEST_GUARDS=y
+CONFIG_BRIDGE_COEX_POLICY_TRACE=y
+CONFIG_BRIDGE_COEX_POLICY_TRACE_BOOT=y
