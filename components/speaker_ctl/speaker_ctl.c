@@ -68,6 +68,7 @@ typedef struct {
     const spk_request_t *pending;     /* request whose reply (or a write's echo) is awaited */
     bool pending_done;
     bool recognised;                  /* the reply to pending is in the driver's layout (drv->recognise) */
+    bool decoded;                     /* the reply to pending decoded into the state */
     uint16_t reply_len;               /* payload octets of the reply to pending */
 } spk_session_t;
 
@@ -89,6 +90,7 @@ static spk_ident_t s_ident;           /* the identification of this link */
 static const char *s_ident_why;       /* while not identified: why the last attempt decided nothing */
 static const spk_driver_t *s_drv;     /* chosen driver; NULL: no control (or not identified yet) */
 static const spk_match_t *s_rule;
+static spk_opt_t s_opt;   /* optional reads sent and answered on this link */
 static const char *s_last_why;        /* the driver's reason for the last SPK_SET_BLOCKED; NULL none */
 static bool s_has_ctrl_uuid;          /* the service class s_rule matched: the channel is looked up by it */
 EXT_RAM_BSS_ATTR static uint8_t s_ctrl_uuid[16];
@@ -176,12 +178,11 @@ static void on_data(const uint8_t *d, size_t n)
             any = true;
             s_frames++;
             spk_capture_frame(&f, ss->frame, f.frame_len, r);
-            if (r == SPK_PARSE_OK) {
-                ss->drv->decode(&f, &s_state);
-            }
+            const bool dec = r == SPK_PARSE_OK && ss->drv->decode(&f, &s_state);
             if (ss->pending && (r == SPK_PARSE_OK || r == SPK_PARSE_BAD_CSUM) &&
                 ss->drv->is_reply(ss->pending, &f)) {
                 ss->pending_done = true;
+                ss->decoded = dec;
                 ss->reply_len = (uint16_t)f.payload_len;
                 ss->recognised = r == SPK_PARSE_OK && ss->drv->recognise != NULL && ss->drv->recognise(&f);
             }
@@ -284,7 +285,8 @@ static bool set_chosen(const spk_candidate_t *c, bool keep_state, uint32_t gen)
         memset(&s_state, 0, sizeof(s_state));
     }
     s_state_drv = c->drv;   /* kept: what the probe decoded is the chosen driver's */
-    spk_link_caps(c->drv, &s_state.supported, &s_state.settable);
+    memset(&s_opt, 0, sizeof(s_opt));
+    spk_link_caps_avail(c->drv, 0, &s_state.supported, &s_state.settable);
     if (c->rule && c->rule->model) {
         s_state.v[SPK_CAP_MODEL].kind = SPK_VAL_TEXT;
         snprintf(s_state.v[SPK_CAP_MODEL].text, sizeof(s_state.v[SPK_CAP_MODEL].text), "%s", c->rule->model);
@@ -482,6 +484,7 @@ static esp_err_t ensure_open(const spk_ctl_opts_t *o, const spk_driver_t *drv, c
             if (s_open && s_sess == NULL) {
                 s_sess = sess;
                 sess = NULL;
+                state_follow(drv);
             }
             const bool still_open = s_open;
             xSemaphoreGive(s_lock);
@@ -554,6 +557,7 @@ static esp_err_t request(const spk_request_t *rq, const spk_setval_t *v, uint32_
     memcpy(link.note, s_state.note, sizeof(link.note));
     s_sess->pending = rq;
     s_sess->pending_done = false;
+    s_sess->decoded = false;
     xSemaphoreGive(s_lock);
 
     /* Sent without the lock: the stack's task takes it to deliver data. */
@@ -640,9 +644,50 @@ static esp_err_t run(const spk_ctl_opts_t *o, uint32_t caps, bool diagnostic, bo
     if (send) {
         res->n = (uint8_t)spk_link_plan(drv, caps, diagnostic, res->rq, SPK_CTL_MAX_REQ);
         bool any = false;
+        bool opt_answered[SPK_CTL_MAX_REQ] = { false };
+        bool opt_first[SPK_CTL_MAX_REQ] = { false };
         for (unsigned i = 0; i < res->n; i++) {
-            res->err[i] = request(res->rq[i], NULL, SPK_SET_REPLY_MS, NULL);
+            const spk_request_t *rq = res->rq[i];
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            /* Optional reads are tracked for the chosen driver only; another one tries every row. */
+            const spk_opt_step_t step = drv == s_drv ? spk_opt_step(drv, rq, &s_opt) : SPK_OPT_SEND;
+            xSemaphoreGive(s_lock);
+            if (step == SPK_OPT_SKIP) {
+                res->err[i] = ESP_ERR_NOT_SUPPORTED;   /* did not answer on this link: not sent again */
+                continue;
+            }
+            res->err[i] = request(rq, NULL, SPK_SET_REPLY_MS, NULL);
+            if (step == SPK_OPT_FIRST) {
+                xSemaphoreTake(s_lock, portMAX_DELAY);
+                opt_answered[i] = res->err[i] == ESP_OK && s_sess != NULL && s_sess->decoded;
+                xSemaphoreGive(s_lock);
+                opt_first[i] = true;
+                if (!opt_answered[i] && res->err[i] == ESP_OK) {
+                    res->err[i] = ESP_ERR_INVALID_RESPONSE;
+                }
+                continue;   /* its answer, or none, does not decide the query */
+            }
             any = any || res->err[i] == ESP_OK;
+        }
+        /* An optional read's silence is recorded only when an ordinary read of the same query was
+         * answered: otherwise the speaker answered nothing at all (a channel that does not carry
+         * replies yet), and the optional read is tried again by the next query instead of being
+         * dropped for the rest of the link. */
+        for (unsigned i = 0; i < res->n; i++) {
+            if (!opt_first[i]) {
+                continue;
+            }
+            const bool record = opt_answered[i] || any;
+            if (record) {
+                xSemaphoreTake(s_lock, portMAX_DELAY);
+                spk_opt_record(drv, res->rq[i], &s_opt, opt_answered[i]);
+                const uint32_t model = s_state.supported & SPK_CAP_BIT(SPK_CAP_MODEL);
+                spk_link_caps_avail(s_drv, s_opt.ok, &s_state.supported, &s_state.settable);
+                s_state.supported |= model;
+                xSemaphoreGive(s_lock);
+            }
+            ESP_LOGI(TAG, "optional read %s: %s", res->rq[i]->label,
+                     opt_answered[i] ? "answered" : record ? "not answered" : "no reply, tried again by the next query");
         }
         if (res->n && !any) {
             err = ESP_ERR_TIMEOUT;   /* no reply; res->err says why per request */
@@ -853,7 +898,7 @@ static spk_set_result_t set_locked(spk_cap_t cap, const spk_setval_t *v)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const spk_driver_t *drv = s_drv;
     xSemaphoreGive(s_lock);
-    const spk_request_t *row = spk_link_write_row(drv, cap);
+    const spk_request_t *row = spk_ctl_write_row(drv, cap);
     if (row == NULL) {
         return SPK_SET_NOT_SUPPORTED;
     }
@@ -915,8 +960,16 @@ const spk_setting_t *speaker_ctl_setting(spk_cap_t cap)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const spk_driver_t *d = s_selected ? s_drv : NULL;
     xSemaphoreGive(s_lock);
-    const spk_request_t *row = spk_link_write_row(d, cap);
+    const spk_request_t *row = spk_ctl_write_row(d, cap);
     return row ? row->setting : NULL;
+}
+
+const spk_request_t *spk_ctl_write_row(const spk_driver_t *drv, spk_cap_t cap)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const uint32_t ok = drv != NULL && drv == s_drv ? s_opt.ok : SPK_OPT_ALL;
+    xSemaphoreGive(s_lock);
+    return spk_link_write_row_avail(drv, cap, ok);
 }
 
 /* --- Public interface ------------------------------------------------------------------------ */

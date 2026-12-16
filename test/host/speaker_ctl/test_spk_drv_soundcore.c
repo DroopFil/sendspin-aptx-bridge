@@ -290,7 +290,7 @@ static void test_transcript(void)
         spk_link_t l = { .drv = D, .tr = &k_rec };
         spk_state_t st;
         memset(&st, 0, sizeof(st));
-        spk_link_caps(D, &st.supported, &st.settable);
+        spk_link_caps_avail(D, 0, &st.supported, &st.settable);   /* the optional read has not answered */
         CHECK_EQ(spk_link_send(&l, rq, NULL, NULL), SPK_SEND_OK);
         CHECK_EQ(s_sent_len, sizeof(fx_req_devinfo));
         CHECK(memcmp(s_sent, fx_req_devinfo, s_sent_len) == 0);
@@ -414,14 +414,15 @@ static void test_encode_writes(void)
             CHECK(rq->encode != NULL);
             CHECK(rq->setting != NULL);
             CHECK_EQ(rq->caps, B(rq->setting->cap));
-            CHECK_EQ(rq->confirm_op, 0x0101);
+            CHECK_EQ(rq->confirm_op, rq->op == 0xFF01 ? 0x7F01 : 0x0101);
             CHECK(spk_link_read_row(D, rq->confirm_op) != NULL);
         }
     }
     /* Writes are not in the table under any other code: power-off, pairing, reset. */
     for (size_t i = 0; i < D->n_requests; i++) {
         uint16_t op = D->requests[i].op;
-        CHECK(op == 0x0101 || op == 0x0105 || op == 0x8101 || op == 0x8102 || op == 0x8302);
+        CHECK(op == 0x0101 || op == 0x0105 || op == 0x7F01 || op == 0x8101 || op == 0x8102 || op == 0x8302 ||
+              op == 0xFF01);
     }
 }
 
@@ -544,6 +545,58 @@ static void test_confirm_by_readback(void)
 
 /* The checksummed variant serves other models of the family, whose setting
  * codes and layouts differ: it has the read rows only. */
+/* The LDAC switch by analogy: an optional read, and a switch offered only once that read has answered. */
+static void test_ldac_optional(void)
+{
+    const spk_request_t *rd = spk_link_read_row(D, 0x7F01);
+    CHECK(rd != NULL && rd->optional && rd->dir == SPK_REQ_READ);
+    CHECK_EQ(rd->caps, B(SPK_CAP_HQ_CODEC));
+    spk_link_t l = { .drv = D, .tr = &k_wrec };
+    w_sends = 0;
+    CHECK_EQ(spk_link_send(&l, rd, NULL, NULL), SPK_SEND_OK);
+    CHECK_EQ(w_sent_len, sizeof(fx_req_ldac_state));
+    CHECK(memcmp(w_sent, fx_req_ldac_state, sizeof(fx_req_ldac_state)) == 0);
+    /* Its reply in the one-octet layout decodes; anything else does not. */
+    static spk_rx_t rx;
+    static uint8_t out[SPK_FRAME_MAX];
+    spk_state_t st;
+    memset(&st, 0, sizeof(st));
+    spk_rx_reset(&rx);
+    CHECK_EQ(feed(D, &rx, fx_reply_ldac_on, sizeof(fx_reply_ldac_on), &st, NULL, out), 1);
+    CHECK_EQ(st.valid, B(SPK_CAP_HQ_CODEC));
+    CHECK_EQ(st.v[SPK_CAP_HQ_CODEC].i.v, 1);
+    CHECK(strcmp(D->value_name(SPK_CAP_HQ_CODEC, 1), "LDAC") == 0);
+    static const uint8_t two[2] = { 0x01, 0x00 };
+    spk_frame_t f = { .id = 0x7F01, .payload = two, .payload_len = 2 };
+    CHECK(!D->decode(&f, &st));
+    f.payload_len = 0;
+    CHECK(!D->decode(&f, &st));
+    /* Not offered until the read answered; then the switch. */
+    uint32_t sup = 0, set = 0;
+    spk_link_caps_avail(D, 0, &sup, &set);
+    CHECK_EQ(sup & B(SPK_CAP_HQ_CODEC), 0);
+    CHECK_EQ(set & B(SPK_CAP_HQ_CODEC), 0);
+    CHECK(spk_link_write_row_avail(D, SPK_CAP_HQ_CODEC, 0) == NULL);
+    const uint32_t ok = 1u << spk_link_row_index(D, rd);
+    spk_link_caps_avail(D, ok, &sup, &set);
+    CHECK(sup & B(SPK_CAP_HQ_CODEC));
+    const spk_request_t *row = spk_link_write_row_avail(D, SPK_CAP_HQ_CODEC, ok);
+    CHECK(row != NULL);
+    CHECK_EQ(row->setting->flags, SPK_SET_F_RESTARTS | SPK_SET_F_CODECS | SPK_SET_F_ACK_RESTARTS);
+    CHECK_EQ(row->confirm_op, 0x7F01);
+    spk_setval_t v = one(1);
+    CHECK_EQ(send_set(D, SPK_CAP_HQ_CODEC, &v), SPK_SEND_OK);
+    CHECK_EQ(w_sent_len, sizeof(fx_req_set_ldac_on));
+    CHECK(memcmp(w_sent, fx_req_set_ldac_on, sizeof(fx_req_set_ldac_on)) == 0);
+    v = one(0);
+    CHECK_EQ(send_set(D, SPK_CAP_HQ_CODEC, &v), SPK_SEND_OK);
+    CHECK(memcmp(w_sent, fx_req_set_ldac_off, sizeof(fx_req_set_ldac_off)) == 0);
+    v = one(2);
+    CHECK_EQ(send_set(D, SPK_CAP_HQ_CODEC, &v), SPK_SEND_RANGE);
+    /* The checksummed variant has no such row: other models use other codes. */
+    CHECK(spk_link_read_row(&spk_drv_soundcore_sum, 0x7F01) == NULL);
+}
+
 static void test_sum_variant_reads_only(void)
 {
     const spk_driver_t *S = &spk_drv_soundcore_sum;
@@ -581,6 +634,7 @@ static const struct {
     { "presets_described", test_presets_described },
     { "confirm_by_readback", test_confirm_by_readback },
     { "sum_variant_reads_only", test_sum_variant_reads_only },
+    { "ldac_optional", test_ldac_optional },
 };
 
 int main(int argc, char **argv)

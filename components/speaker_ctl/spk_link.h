@@ -65,4 +65,42 @@ const spk_request_t *spk_link_write_row(const spk_driver_t *d, spk_cap_t cap);
 /* The read row with code op, or NULL. */
 const spk_request_t *spk_link_read_row(const spk_driver_t *d, uint16_t op);
 
+/*
+ * Optional reads (spk_request_t.optional). opt_ok holds one bit per row of
+ * the driver's table (bit i: row i), set for the optional reads that have
+ * answered on this link; SPK_OPT_ALL treats every one as answered. A row is
+ * available when it is not an optional read, or one that answered; a write
+ * row when its confirming read is available.
+ */
+#define SPK_OPT_ALL     0xFFFFFFFFu
+#define SPK_ROWS_MAX    32u   /* rows an opt_ok mask covers; later rows count as answered */
+
+/* The index of rq in d's table, or -1. */
+int spk_link_row_index(const spk_driver_t *d, const spk_request_t *rq);
+
+bool spk_link_available(const spk_driver_t *d, const spk_request_t *rq, uint32_t opt_ok);
+
+/* spk_link_caps() of the available rows. */
+void spk_link_caps_avail(const spk_driver_t *d, uint32_t opt_ok, uint32_t *supported, uint32_t *settable);
+
+/* spk_link_write_row() when that row is available, else NULL. */
+const spk_request_t *spk_link_write_row_avail(const spk_driver_t *d, spk_cap_t cap, uint32_t opt_ok);
+
+/* The optional reads of one link: sent once each, answered or not. Zeroed when a link opens. */
+typedef struct {
+    uint32_t tried;
+    uint32_t ok;
+} spk_opt_t;
+
+typedef enum {
+    SPK_OPT_SEND,        /* an ordinary read, or an optional read already answered: send it */
+    SPK_OPT_FIRST,       /* an optional read not yet tried on this link: send it, then spk_opt_record() */
+    SPK_OPT_SKIP,        /* an optional read that did not answer on this link: do not send it again */
+} spk_opt_step_t;
+
+spk_opt_step_t spk_opt_step(const spk_driver_t *d, const spk_request_t *rq, const spk_opt_t *o);
+
+/* Record the first try of rq: answered when a reply came and decoded into the state. */
+void spk_opt_record(const spk_driver_t *d, const spk_request_t *rq, spk_opt_t *o, bool answered);
+
 #endif /* SPK_LINK_H */

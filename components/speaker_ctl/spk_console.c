@@ -479,7 +479,7 @@ static const spk_setting_t *setting_for(const char *sub, spk_cap_t cap)
         reply_common_err(sub, err == ESP_ERR_NOT_FINISHED ? err : ESP_ERR_NOT_SUPPORTED);
         return NULL;
     }
-    const spk_request_t *row = spk_link_write_row(drv, cap);
+    const spk_request_t *row = spk_ctl_write_row(drv, cap);
     if (row == NULL) {
         cfg_console_reply(false, "spk %s: %s is not settable on this speaker with driver %s%s", sub,
                           spk_cap_name(cap), drv->name, SPK_WRITE ? "" : " (build without writes)");
@@ -621,7 +621,7 @@ static void cmd_set(int argc, char **argv)
         }
         unsigned n = 0;
         for (int c = 0; c < SPK_CAP_COUNT; c++) {
-            const spk_request_t *row = spk_link_write_row(drv, (spk_cap_t)c);
+            const spk_request_t *row = spk_ctl_write_row(drv, (spk_cap_t)c);
             if (row) {
                 print_setting(row->setting);
                 n++;
@@ -662,7 +662,7 @@ static void cmd_eq(int argc, char **argv)
     spk_ctl_identify(NULL, &drv, NULL, NULL);
     unsigned settable = 0;
     for (int c = SPK_CAP_EQ_PRESET; c <= SPK_CAP_EQ_CURVE; c++) {
-        const spk_request_t *row = spk_link_write_row(drv, (spk_cap_t)c);
+        const spk_request_t *row = spk_ctl_write_row(drv, (spk_cap_t)c);
         if (row) {
             print_setting(row->setting);
             settable++;

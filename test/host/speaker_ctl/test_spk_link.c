@@ -228,6 +228,9 @@ static void test_gate_table_rows(void)
         } else if (rq->op == 0x0105) {
             CHECK_EQ(s_sent_len, sizeof(fx_req_extinfo));
             CHECK(memcmp(s_sent, fx_req_extinfo, sizeof(fx_req_extinfo)) == 0);
+        } else if (rq->op == 0x7F01) {
+            CHECK_EQ(s_sent_len, sizeof(fx_req_ldac_state));
+            CHECK(memcmp(s_sent, fx_req_ldac_state, sizeof(fx_req_ldac_state)) == 0);
         } else {
             CHECK(0);   /* a read row the fixtures do not cover */
         }
@@ -428,11 +431,79 @@ static void test_caps(void)
     CHECK(strcmp(spk_set_result_name(SPK_SET_FAILED), "failed") == 0);
     CHECK(strcmp(spk_set_result_name((spk_set_result_t)99), "?") == 0);
 
-    /* The first driver neither reads nor sets the codec mode: its codes for this model are not established. */
-    spk_link_caps(&spk_drv_soundcore, &sup, &set);
+    /* The first driver reads and sets the codec mode only once its optional read has answered: its codes
+     * for this model are not established. */
+    spk_link_caps_avail(&spk_drv_soundcore, 0, &sup, &set);
     CHECK_EQ(sup & B(SPK_CAP_HQ_CODEC), 0);
     CHECK_EQ(set & B(SPK_CAP_HQ_CODEC), 0);
-    CHECK(spk_link_write_row(&spk_drv_soundcore, SPK_CAP_HQ_CODEC) == NULL);
+    CHECK(spk_link_write_row_avail(&spk_drv_soundcore, SPK_CAP_HQ_CODEC, 0) == NULL);
+}
+
+/* Optional reads: hidden until answered, sent once per link, and a write confirmed by one follows it. */
+static void test_optional_reads(void)
+{
+    static const spk_setting_t hq = {
+        .cap = SPK_CAP_HQ_CODEC, .kind = SPK_SET_KIND_INT, .min = 0, .max = 1, .step = 1,
+    };
+    static const spk_request_t rows[] = {
+        { .op = 0x0001, .dir = SPK_REQ_READ, .caps = B(SPK_CAP_BATTERY), .label = "always" },
+        { .op = 0x0002, .dir = SPK_REQ_READ, .caps = B(SPK_CAP_HQ_CODEC), .label = "maybe", .optional = true },
+        { .op = 0x0003, .dir = SPK_REQ_WRITE, .caps = B(SPK_CAP_HQ_CODEC), .label = "set maybe",
+          .setting = &hq, .encode = fake_encode, .confirm_op = 0x0002 },
+        { .op = 0x0004, .dir = SPK_REQ_WRITE, .caps = B(SPK_CAP_VOLUME), .label = "set always",
+          .setting = &k_fake_vol, .encode = fake_encode, .confirm_op = 0x0001 },
+        /* A write row cannot be optional: the flag on it means nothing. */
+        { .op = 0x0005, .dir = SPK_REQ_WRITE, .caps = B(SPK_CAP_VOLUME), .label = "flagged write",
+          .setting = &k_fake_vol, .encode = fake_encode, .confirm_op = 0x0001, .optional = true },
+    };
+    const spk_driver_t d = { .name = "opt", .requests = rows, .n_requests = 5 };
+    const spk_request_t *always = &rows[0], *maybe = &rows[1], *set_maybe = &rows[2], *flagged = &rows[4];
+    uint32_t sup = 0, set = 0;
+    spk_link_caps(&d, &sup, &set);   /* every row, as without a link */
+    CHECK(sup & B(SPK_CAP_HQ_CODEC));
+
+    spk_opt_t o = { 0 };
+    CHECK(!spk_link_available(&d, maybe, o.ok));
+    CHECK(!spk_link_available(&d, set_maybe, o.ok));
+    CHECK(spk_link_available(&d, always, o.ok));
+    CHECK(spk_link_available(&d, flagged, o.ok));
+    spk_link_caps_avail(&d, o.ok, &sup, &set);
+    CHECK_EQ(sup, B(SPK_CAP_BATTERY));
+    CHECK_EQ(set, SPK_WRITE ? B(SPK_CAP_VOLUME) : 0u);
+    CHECK(spk_link_write_row_avail(&d, SPK_CAP_HQ_CODEC, o.ok) == NULL);
+
+    /* No answer: not sent again on this link, still hidden. */
+    CHECK_EQ(spk_opt_step(&d, always, &o), SPK_OPT_SEND);
+    CHECK_EQ(spk_opt_step(&d, flagged, &o), SPK_OPT_SEND);
+    CHECK_EQ(spk_opt_step(&d, maybe, &o), SPK_OPT_FIRST);
+    spk_opt_record(&d, maybe, &o, false);
+    CHECK_EQ(spk_opt_step(&d, maybe, &o), SPK_OPT_SKIP);
+    CHECK_EQ(spk_opt_step(&d, maybe, &o), SPK_OPT_SKIP);
+    spk_link_caps_avail(&d, o.ok, &sup, &set);
+    CHECK_EQ(sup, B(SPK_CAP_BATTERY));
+    CHECK_EQ(set & B(SPK_CAP_HQ_CODEC), 0);
+    /* Recording an ordinary read changes nothing. */
+    spk_opt_record(&d, always, &o, false);
+    CHECK_EQ(spk_opt_step(&d, always, &o), SPK_OPT_SEND);
+
+    /* A new link tries again; an answer shows the capability and its write row. */
+    memset(&o, 0, sizeof(o));
+    CHECK_EQ(spk_opt_step(&d, maybe, &o), SPK_OPT_FIRST);
+    spk_opt_record(&d, maybe, &o, true);
+    CHECK_EQ(spk_opt_step(&d, maybe, &o), SPK_OPT_SEND);
+    CHECK(spk_link_available(&d, maybe, o.ok));
+    spk_link_caps_avail(&d, o.ok, &sup, &set);
+    CHECK_EQ(sup, B(SPK_CAP_BATTERY) | B(SPK_CAP_HQ_CODEC));
+    if (SPK_WRITE) {
+        CHECK_EQ(set, B(SPK_CAP_VOLUME) | B(SPK_CAP_HQ_CODEC));
+        CHECK(spk_link_write_row_avail(&d, SPK_CAP_HQ_CODEC, o.ok) == set_maybe);
+        CHECK(spk_link_write_row_avail(&d, SPK_CAP_HQ_CODEC, SPK_OPT_ALL) == set_maybe);
+    }
+    /* Rows outside the table are never available. */
+    const spk_request_t stray = rows[1];
+    CHECK(!spk_link_available(&d, &stray, SPK_OPT_ALL));
+    CHECK_EQ(spk_link_row_index(&d, &stray), -1);
+    CHECK_EQ(spk_opt_step(&d, &stray, &o), SPK_OPT_SEND);
 }
 
 static void test_send_errors(void)
@@ -697,6 +768,7 @@ static const struct {
     { "driver_without_writes", test_driver_without_writes },
     { "plan", test_plan },
     { "caps", test_caps },
+    { "optional_reads", test_optional_reads },
     { "send_errors", test_send_errors },
     { "setting_check_and_compare", test_setting_check_and_compare },
     { "uniform_interface", test_uniform_interface },

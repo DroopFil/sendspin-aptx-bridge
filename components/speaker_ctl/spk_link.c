@@ -278,6 +278,80 @@ const spk_request_t *spk_link_write_row(const spk_driver_t *d, spk_cap_t cap)
     return NULL;
 }
 
+int spk_link_row_index(const spk_driver_t *d, const spk_request_t *rq)
+{
+    return d != NULL && in_table(d, rq) ? (int)(rq - d->requests) : -1;
+}
+
+static bool opt_answered(const spk_driver_t *d, const spk_request_t *rq, uint32_t opt_ok)
+{
+    const int i = spk_link_row_index(d, rq);
+    return i < 0 || !rq->optional || rq->dir != SPK_REQ_READ || (unsigned)i >= SPK_ROWS_MAX ||
+           (opt_ok & (1u << i)) != 0;
+}
+
+bool spk_link_available(const spk_driver_t *d, const spk_request_t *rq, uint32_t opt_ok)
+{
+    if (d == NULL || !in_table(d, rq)) {
+        return false;
+    }
+    if (rq->dir == SPK_REQ_READ) {
+        return opt_answered(d, rq, opt_ok);
+    }
+    const spk_request_t *rd = rq->confirm_op ? spk_link_read_row(d, rq->confirm_op) : NULL;
+    return rd == NULL || opt_answered(d, rd, opt_ok);
+}
+
+void spk_link_caps_avail(const spk_driver_t *d, uint32_t opt_ok, uint32_t *supported, uint32_t *settable)
+{
+    uint32_t r = 0, w = 0;
+    for (size_t i = 0; d != NULL && d->requests != NULL && i < d->n_requests; i++) {
+        const spk_request_t *rq = &d->requests[i];
+        if (!spk_link_available(d, rq, opt_ok)) {
+            continue;
+        }
+        if (rq->dir == SPK_REQ_READ) {
+            r |= rq->caps;
+        } else if (write_row_complete(rq)) {
+            w |= rq->caps;
+        }
+    }
+    if (supported) {
+        *supported = r;
+    }
+    if (settable) {
+        *settable = w;
+    }
+}
+
+const spk_request_t *spk_link_write_row_avail(const spk_driver_t *d, spk_cap_t cap, uint32_t opt_ok)
+{
+    const spk_request_t *rq = spk_link_write_row(d, cap);
+    return rq != NULL && spk_link_available(d, rq, opt_ok) ? rq : NULL;
+}
+
+static uint32_t opt_bit(const spk_driver_t *d, const spk_request_t *rq)
+{
+    const int i = spk_link_row_index(d, rq);
+    return i >= 0 && rq->optional && rq->dir == SPK_REQ_READ && (unsigned)i < SPK_ROWS_MAX ? 1u << i : 0;
+}
+
+spk_opt_step_t spk_opt_step(const spk_driver_t *d, const spk_request_t *rq, const spk_opt_t *o)
+{
+    const uint32_t bit = opt_bit(d, rq);
+    if (bit == 0 || (o->ok & bit) != 0) {
+        return SPK_OPT_SEND;
+    }
+    return (o->tried & bit) != 0 ? SPK_OPT_SKIP : SPK_OPT_FIRST;
+}
+
+void spk_opt_record(const spk_driver_t *d, const spk_request_t *rq, spk_opt_t *o, bool answered)
+{
+    const uint32_t bit = opt_bit(d, rq);
+    o->tried |= bit;
+    o->ok |= answered ? bit : 0;
+}
+
 const spk_request_t *spk_link_read_row(const spk_driver_t *d, uint16_t op)
 {
     for (size_t i = 0; d != NULL && d->requests != NULL && i < d->n_requests; i++) {

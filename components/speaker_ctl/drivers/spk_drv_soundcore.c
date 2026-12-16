@@ -15,6 +15,11 @@
  * Write rows (with SPK_WRITE): volume, EQ preset and custom EQ curve. Each
  * checks its value against its own setting description, and is confirmed
  * by reading the device information back.
+ *
+ * The LDAC switch is described by analogy with other devices of the family
+ * and is not established for the Motion+: its state read is an optional
+ * read, sent once per link, and the switch is offered only when that read
+ * answers in the one-octet layout.
  */
 
 #include <stdio.h>
@@ -29,6 +34,8 @@
 #define CMD_SET_VOLUME     0x8101u   /* 1 octet: 0..16 */
 #define CMD_SET_EQ_PRESET  0x8102u   /* 1 octet: preset id, 0xFF custom */
 #define CMD_SET_EQ_CURVE   0x8302u   /* 9 octets: per band 0..12 = -6..+6 dB */
+#define CMD_LDAC_STATE     0x7F01u   /* by analogy: 1 octet, 0 off, 1 on (optional read) */
+#define CMD_SET_LDAC       0xFF01u   /* by analogy: 1 octet; the speaker restarts */
 
 #define EQ_BANDS        9u
 #define DEVINFO_MIN_LEN 36u
@@ -73,7 +80,15 @@ static const spk_choice_t k_presets[] = {
     { PRESET_CUSTOM, "custom" },
 };
 
+static const spk_choice_t k_ldac_choices[] = { { 0, "off" }, { 1, "LDAC" } };
+
 #if SPK_WRITE
+static const spk_setting_t k_set_ldac = {
+    .cap = SPK_CAP_HQ_CODEC, .kind = SPK_SET_KIND_CHOICE,
+    .flags = SPK_SET_F_RESTARTS | SPK_SET_F_CODECS | SPK_SET_F_ACK_RESTARTS,
+    .choices = k_ldac_choices, .n_choices = 2,
+};
+
 static const spk_setting_t k_set_volume = {
     .cap = SPK_CAP_VOLUME, .kind = SPK_SET_KIND_INT, .min = 0, .max = VOLUME_MAX, .step = 1, .unit = "step",
 };
@@ -123,6 +138,8 @@ static size_t encode_curve(const spk_request_t *rq, const spk_setval_t *v, const
 static const spk_request_t k_requests[] = {
     { .op = CMD_DEVICE_INFO, .dir = SPK_REQ_READ, .caps = DEVINFO_CAPS, .label = "device info" },
     { .op = CMD_EXTENDED_INFO, .dir = SPK_REQ_READ, .caps = 0, .label = "extended info" },
+    { .op = CMD_LDAC_STATE, .dir = SPK_REQ_READ, .caps = SPK_CAP_BIT(SPK_CAP_HQ_CODEC), .label = "ldac state",
+      .optional = true },
 #if SPK_WRITE
     { .op = CMD_SET_VOLUME, .dir = SPK_REQ_WRITE, .caps = SPK_CAP_BIT(SPK_CAP_VOLUME), .label = "set volume",
       .setting = &k_set_volume, .encode = encode_octet, .confirm_op = CMD_DEVICE_INFO },
@@ -130,6 +147,8 @@ static const spk_request_t k_requests[] = {
       .label = "select eq preset", .setting = &k_set_preset, .encode = encode_octet, .confirm_op = CMD_DEVICE_INFO },
     { .op = CMD_SET_EQ_CURVE, .dir = SPK_REQ_WRITE, .caps = SPK_CAP_BIT(SPK_CAP_EQ_CURVE), .label = "set eq curve",
       .setting = &k_set_curve, .encode = encode_curve, .confirm_op = CMD_DEVICE_INFO },
+    { .op = CMD_SET_LDAC, .dir = SPK_REQ_WRITE, .caps = SPK_CAP_BIT(SPK_CAP_HQ_CODEC), .label = "set ldac",
+      .setting = &k_set_ldac, .encode = encode_octet, .confirm_op = CMD_LDAC_STATE },
 #endif
 };
 
@@ -235,6 +254,14 @@ static bool is_reply(const spk_request_t *rq, const spk_frame_t *f)
 static bool decode(const spk_frame_t *f, spk_state_t *st)
 {
     device_info_t di;
+    if (f->id == CMD_LDAC_STATE) {
+        /* The optional read: only the one-octet layout counts as an answer. */
+        if (f->payload_len != 1 || f->payload[0] > 1) {
+            return false;
+        }
+        set_int(st, SPK_CAP_HQ_CODEC, f->payload[0], 0, 1);
+        return true;
+    }
     /* Only the device-information reply carries known values. Unrequested
      * frames are not acted on. */
     if (f->id != CMD_DEVICE_INFO || !decode_device_info(f->payload, f->payload_len, &di)) {
@@ -270,6 +297,9 @@ static bool decode(const spk_frame_t *f, spk_state_t *st)
 
 static const char *value_name(spk_cap_t cap, int v)
 {
+    if (cap == SPK_CAP_HQ_CODEC) {
+        return v == 0 || v == 1 ? k_ldac_choices[v].name : NULL;
+    }
     if (cap != SPK_CAP_EQ_PRESET) {
         return NULL;
     }

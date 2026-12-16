@@ -52,6 +52,10 @@ struct spk_request {
      * the notes after the read before the write and after guard_op's reply. */
     const char *(*blocked)(const spk_request_t *rq, const spk_setval_t *v, const uint8_t *note);
     uint16_t guard_op;    /* op of a read row whose reply blocked() and encode() rely on; 0: none */
+    /* Read rows only: sent once per link to find out whether the speaker has the capability; until a
+     * reply decodes, its capabilities are not supported and a write row confirmed by it is not settable.
+     * No reply, or one that does not decode, leaves them so for the link, with no retry. */
+    bool optional;
 };
 
 /*

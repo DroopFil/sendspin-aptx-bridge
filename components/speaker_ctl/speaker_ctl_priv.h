@@ -83,6 +83,10 @@ typedef struct {
 
 void spk_ctl_counters(spk_ctl_counters_t *c);
 
+/* The write row of drv for cap when it is available on this link (spk_link_write_row_avail() with the
+ * optional reads that answered, for the chosen driver; every row for another), or NULL. */
+const spk_request_t *spk_ctl_write_row(const spk_driver_t *drv, spk_cap_t cap);
+
 /* --- Implemented in spk_console.c -------------------------------------------------------------- */
 
 esp_err_t spk_console_register(void);

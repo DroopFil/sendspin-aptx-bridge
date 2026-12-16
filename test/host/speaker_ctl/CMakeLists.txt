@@ -58,7 +58,7 @@ endforeach()
 
 foreach(t parse_device_info short_payload decode_out_of_range eq_helpers explain
           ignores_unrequested transcript encode_writes write_bounds presets_described
-          confirm_by_readback sum_variant_reads_only)
+          confirm_by_readback sum_variant_reads_only ldac_optional)
     add_test(NAME speaker_ctl.${t} COMMAND test_spk_drv_soundcore ${t})
 endforeach()
 
@@ -67,7 +67,7 @@ foreach(t build_request full_state ldac_read ldac_write ldac_blocked noise_write
     add_test(NAME speaker_ctl.earbuds_${t} COMMAND test_spk_drv_soundcore_earbuds ${t})
 endforeach()
 
-foreach(t gate_table_rows gate_forged_rows gate_out_of_range driver_without_writes plan caps
+foreach(t gate_table_rows gate_forged_rows gate_out_of_range driver_without_writes plan caps optional_reads
           send_errors setting_check_and_compare uniform_interface)
     add_test(NAME speaker_ctl.${t} COMMAND test_spk_link ${t})
     add_test(NAME speaker_ctl.readonly.${t} COMMAND test_spk_link_ro ${t})
