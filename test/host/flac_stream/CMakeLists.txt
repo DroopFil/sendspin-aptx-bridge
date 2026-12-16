@@ -138,3 +138,30 @@ foreach(f enc_l8_c2_b24_r96000 enc_l0_c2_b16_r44100 enc_l5_c1_b24_r96000)
     add_test(NAME flac_stream.fuzz.${f} COMMAND test_flac_stream_asan fuzz "${D}/enc/${f}.flac" 4000 5)
     set_tests_properties(flac_stream.trunc.${f} flac_stream.fuzz.${f} PROPERTIES FIXTURES_REQUIRED fs_enc)
 endforeach()
+
+# The windowed hand-off of components/sendspin_player (ss_sync_window.cpp)
+# against the library's sync task operations, on streams of micro-flac's
+# encoder. Its blends use sendspin-cpp's sample conversion (SENDSPIN_CPP_DIR).
+set(SENDSPIN_CPP_DIR "${FIRMWARE_ROOT}/managed_components/sendspin__sendspin-cpp" CACHE PATH
+    "sendspin-cpp sources (the managed component a firmware build fetches)")
+if(EXISTS "${SENDSPIN_CPP_DIR}/src/audio_utils.h")
+    foreach(variant "" "_asan")
+        set(san)
+        if(variant STREQUAL "_asan")
+            set(san -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+        endif()
+        add_executable(test_ss_sync_window${variant} test_ss_sync_window.cpp
+                       "${FIRMWARE_COMPONENTS_DIR}/sendspin_player/ss_sync_window.cpp")
+        target_include_directories(test_ss_sync_window${variant} PRIVATE
+            "${FIRMWARE_COMPONENTS_DIR}/sendspin_player" "${SENDSPIN_CPP_DIR}/src")
+        target_compile_features(test_ss_sync_window${variant} PRIVATE cxx_std_20)
+        target_compile_options(test_ss_sync_window${variant} PRIVATE -Wall -Wextra -Werror -O2 ${san})
+        target_link_libraries(test_ss_sync_window${variant} PRIVATE flac_stream_host${variant} m)
+        target_link_options(test_ss_sync_window${variant} PRIVATE ${san})
+    endforeach()
+    add_test(NAME flac_stream.sync_window COMMAND test_ss_sync_window)
+    add_test(NAME flac_stream.sync_window_asan COMMAND test_ss_sync_window_asan)
+else()
+    host_test_left_out("flac_stream.sync_window"
+        "no sendspin-cpp at ${SENDSPIN_CPP_DIR} (build the firmware once, or set SENDSPIN_CPP_DIR)")
+endif()

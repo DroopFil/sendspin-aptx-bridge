@@ -43,6 +43,15 @@ foreach(t all_shapes long)
     add_test(NAME sendspin_player.ws_unmask_${t} COMMAND test_ss_ws_unmask ${t})
 endforeach()
 
+# The silence pieces of the sync task (ss_silence.h, header only); the sync
+# task that writes them is target-only.
+add_executable(test_ss_silence test_ss_silence.c)
+target_include_directories(test_ss_silence PRIVATE "${FIRMWARE_COMPONENTS_DIR}/sendspin_player")
+target_compile_options(test_ss_silence PRIVATE -Wall -Wextra -Werror)
+foreach(t whole_frames last_piece call_quota edges)
+    add_test(NAME sendspin_player.silence_${t} COMMAND test_ss_silence ${t})
+endforeach()
+
 # The audio buffer asked for when none is set (ss_buf_auto.h, header only).
 add_executable(test_ss_buf_auto test_ss_buf_auto.c)
 target_include_directories(test_ss_buf_auto PRIVATE "${FIRMWARE_COMPONENTS_DIR}/sendspin_player")
