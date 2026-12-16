@@ -70,6 +70,85 @@ menu "Sendspin player (sendspin_player)"
             version of the library's original source. Console: "sendspin
             syncwin [on|off]" switches it at run time (from the next chunk).
 
+    config SENDSPIN_PLAYER_TCP_PACING
+        bool "Pace the bridge's own TCP transmissions on the audio connection"
+        default y
+        help
+            lwIP acknowledges every second segment at once and sends a
+            window update whenever reading opened the window by a set
+            amount. At the stream's rate that is a pure ACK every few
+            milliseconds, each one a request for air time on the radio
+            that Bluetooth shares. With this option, link-time wrappers
+            of tcp_input(), tcp_output() and tcp_recved() (ss_tcp_pace.c)
+            acknowledge every Nth in-order segment on the audio
+            connection, send a held ACK after a bounded delay, and keep
+            immediate everything the sender needs at once: an ACK for a
+            gap or out-of-order data, one that carries data or a FIN, and
+            any ACK while the offered window is small. Other connections
+            keep lwIP's behaviour.
+
+            The effect is fewer and more evenly spaced requests for air
+            time at an unchanged intake.
+
+            The console command "sendspin tcp" shows and changes the
+            settings until the next reboot; the statistics line counts
+            held ACKs and window updates (tcp=...).
+
+    config SENDSPIN_PLAYER_TCP_ACK_EVERY
+        int "ACK every Nth in-order segment (2 or less: lwIP's own)"
+        depends on SENDSPIN_PLAYER_TCP_PACING
+        range 0 16
+        default 4
+
+    config SENDSPIN_PLAYER_TCP_ACK_HOLD_MS
+        int "Longest delay of a held ACK (ms)"
+        depends on SENDSPIN_PLAYER_TCP_PACING
+        range 1 50
+        default 5
+        help
+            Bounds how much a held ACK adds to the sender's round-trip
+            estimate.
+
+    config SENDSPIN_PLAYER_TCP_WND_UPDATE
+        int "Window update after reading opened the window this far (bytes; 0: lwIP's)"
+        depends on SENDSPIN_PLAYER_TCP_PACING
+        range 0 65535
+        default 0
+        help
+            0 keeps lwIP's TCP_WND_UPDATE_THRESHOLD.
+
+    config SENDSPIN_PLAYER_TCP_WND_LOW
+        int "Below this offered window nothing is held back (bytes)"
+        depends on SENDSPIN_PLAYER_TCP_PACING
+        range 0 1048576
+        default 16384
+        help
+            While the window the sender was told is smaller than this, ACKs
+            are not held and a window update goes out as soon as reading
+            opened any window, so a sender close to a stop is released at
+            once.
+
+    config SENDSPIN_PLAYER_TCP_RX_NO_CHECKSUM
+        bool "Do not verify the TCP checksum of segments on the audio connection"
+        depends on SENDSPIN_PLAYER_TCP_PACING
+        default y
+        help
+            lwIP verifies the checksum of every incoming TCP segment in
+            software, which on the receive path of the audio stream is a
+            large share of the network thread's work per frame. That work
+            runs on the core that also serves the radios, in the short Wi-Fi
+            phases an own coexistence table leaves, and delays the hand-off
+            of the frames that follow. On the audio connection the check
+            adds nothing: every frame is covered by the Wi-Fi link's
+            integrity check (CCMP), and the stream itself by the transport's
+            authenticated encryption, which ends the connection on any
+            altered byte. With this option the wrapper of tcp_input() marks
+            the segment's own checksum computation, and a wrapper of
+            ip_chksum_pseudo() reports it as valid for segments addressed
+            to the audio connection's port. Every other segment, and the
+            checksums lwIP computes for its own transmissions, are
+            unchanged.
+
     config SENDSPIN_PLAYER_SYNC_TASK_CORE
         int "Core of the library's decode thread (SsSync); -1: either"
         range -1 1

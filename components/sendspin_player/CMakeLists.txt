@@ -10,6 +10,9 @@ if(CONFIG_SENDSPIN_PLAYER_FLAC_STREAM)
         list(APPEND srcs "ss_sync_window.cpp" "ss_sync_bridge.cpp")
     endif()
 endif()
+if(CONFIG_SENDSPIN_PLAYER_TCP_PACING)
+    list(APPEND srcs "ss_tcp_pace.c")
+endif()
 
 idf_component_register(
     SRCS
@@ -83,6 +86,22 @@ if(CONFIG_SENDSPIN_PLAYER_SYNC_OVERRIDE)
     target_link_libraries(${sendspin_lib} PRIVATE ${COMPONENT_LIB})
     set_source_files_properties(ss_sync_window.cpp PROPERTIES INCLUDE_DIRECTORIES "${sendspin_dir_so}/src")
 endif()
+
+if(CONFIG_SENDSPIN_PLAYER_TCP_PACING)
+    # ss_tcp_pace.c: pacing of the bridge's own TCP transmissions on the
+    # audio connection. Each wrapped call crosses object files inside lwIP
+    # (ip4_input -> tcp_input, tcp_input -> tcp_output, the socket layer ->
+    # tcp_recved); ss_tcp_pace.c checks the lwIP version and the fields and
+    # signatures it relies on at compile time.
+    foreach(f tcp_input tcp_output tcp_recved)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
+    endforeach()
+    if(CONFIG_SENDSPIN_PLAYER_TCP_RX_NO_CHECKSUM)
+        # tcp_input -> ip_chksum_pseudo crosses object files inside lwIP.
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ip_chksum_pseudo")
+    endif()
+endif()
+
 
 # ss_threads.c: core and priority of the library's decode and protocol
 # threads, applied by name when the library configures them, and the core
