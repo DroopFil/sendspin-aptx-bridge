@@ -1,0 +1,55 @@
+menu "Fast ChaCha20-Poly1305 (fastaead)"
+
+    config FASTAEAD_NOISE
+        bool "Sendspin transport encryption through fastaead"
+        default y
+        help
+            Puts the two transport ciphers of every Sendspin (Noise) session
+            on fastaead: an Xtensa ChaCha20 kernel, a branch-free Poly1305,
+            and a one-pass in-place decrypt that brings each message through
+            the cache once instead of twice. The handshake stays on noise-c
+            and libsodium. At the first handshake the RFC 8439 vectors run
+            through fastaead; if any fails, the transport stays on noise-c.
+            On in the product. Off: both ciphers stay on noise-c and
+            libsodium.
+
+    config FASTAEAD_C_ONLY
+        bool "Portable C ChaCha20 instead of the Xtensa assembly kernel (development)"
+        default n
+        help
+            The plain C block function on every chip, to compare against
+            the kernel or to rule it out when a fault is suspected; it costs
+            processor time on every message. Off in the product. Where the
+            external RAM cache workaround is on, the C form is used anyway
+            (see FASTAEAD_XTENSA_REV1).
+
+    config FASTAEAD_XTENSA_REV1
+        bool "Xtensa ChaCha20 kernel under a guard where the PSRAM cache workaround is on (development)"
+        depends on SPIRAM_CACHE_WORKAROUND && IDF_TARGET_ARCH_XTENSA && !FASTAEAD_C_ONLY
+        default n
+        help
+            The kernel does not implement the workaround, so it may only
+            touch internal RAM. With this option it produces keystream
+            into a small buffer on the calling task's stack, and C code
+            XORs it into the message (fa_chacha_guard.h); a call on a
+            stack in external RAM takes the portable C form instead. So
+            that the transport's decrypt can use it, the Sendspin
+            protocol task's stack moves to internal RAM, which costs that
+            stack's size in internal heap on the chip revision that has the
+            least of it. Off in the product: the revision 1 product
+            decrypts with the C form. "sendspin chacha" switches between
+            the two at run time.
+
+    config FASTAEAD_IRAM
+        bool "Per-message code in IRAM (development)"
+        depends on !HOT_PATH_AUDIO_IRAM
+        default n
+        help
+            Places the ChaCha20 kernel, the Poly1305 block function and the
+            AEAD data loop in IRAM (linker.lf), so a message never waits for
+            a flash cache refill of the code; costs as much internal RAM.
+            The product places the kernel and the block function through
+            the audio path's fragment instead (HOT_PATH_AUDIO_IRAM, chosen
+            by a profile), so this option is only for images without it.
+
+endmenu

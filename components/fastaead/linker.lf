@@ -1,0 +1,13 @@
+# Per-message code of fastaead in IRAM (CONFIG_FASTAEAD_IRAM): the ChaCha20
+# kernel (with its literal), the Poly1305 block function and the AEAD data
+# loop. The rest (set-up, self-test, the one-shot helpers) stays in flash.
+[mapping:fastaead]
+archive: libfastaead.a
+entries:
+    if FASTAEAD_IRAM = y:
+        fa_chacha_xtensa (noflash)
+        fa_poly1305:fa_poly1305_blocks (noflash)
+        fa_aead:aead_data (noflash)
+        fa_aead:fa_aead_decrypt_st (noflash)
+        fa_aead:fa_aead_encrypt_st (noflash)
+        fa_chacha:fa_chacha20_blocks (noflash)

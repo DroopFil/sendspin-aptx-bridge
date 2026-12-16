@@ -1,0 +1,6 @@
+# The versions the Sendspin library resolves to (dependencies.lock): the
+# Noise seam relies on noise-c's ChaChaPoly state on the ESPHome libsodium
+# fast path, and the self-test compares with this libsodium.
+dependencies:
+  esphome/libsodium: "1.10021.12"
+  esphome/noise-c: "0.1.31"

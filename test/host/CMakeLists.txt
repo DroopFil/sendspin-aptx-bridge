@@ -138,6 +138,7 @@ add_subdirectory(config)
 add_subdirectory(speaker_ctl)
 add_subdirectory(tools)
 add_subdirectory(board_modem)
+add_subdirectory(fastaead)
 
 get_property(_left_out GLOBAL PROPERTY HOST_TESTS_LEFT_OUT)
 if(_left_out)
