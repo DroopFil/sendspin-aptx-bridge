@@ -14,3 +14,27 @@ foreach(t short_seconds short_share role_master_releases role_slave_reconnects
           page_gate page_scan slots record)
     add_test(NAME bt_source.${t} COMMAND test_bt_conn_policy ${t})
 endforeach()
+
+# The stream's memory need at a link rate (bt_enc_mem.h, header only).
+add_executable(test_bt_enc_mem test_bt_enc_mem.c)
+target_include_directories(test_bt_enc_mem PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")
+target_compile_options(test_bt_enc_mem PRIVATE -Wall -Wextra -Werror)
+foreach(t up_to_96 same_rate first_stream down rounding other closed_for_switch)
+    add_test(NAME bt_source.enc_mem_${t} COMMAND test_bt_enc_mem ${t})
+endforeach()
+
+# The PCM buffer's size at a stream start and the place of a growth (bt_pcm_place.h, header only).
+add_executable(test_bt_pcm_place test_bt_pcm_place.c)
+target_include_directories(test_bt_pcm_place PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")
+target_compile_options(test_bt_pcm_place PRIVATE -Wall -Wextra -Werror)
+foreach(t start_max start_in_force start_fragmented start_fixed start_low_level grow_inside grow_short grow_no_block edges)
+    add_test(NAME bt_source.pcm_place_${t} COMMAND test_bt_pcm_place ${t})
+endforeach()
+
+# Who may free the stream's PCM buffer (bt_pcm_own.h, header only).
+add_executable(test_bt_pcm_own test_bt_pcm_own.c)
+target_include_directories(test_bt_pcm_own PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source")
+target_compile_options(test_bt_pcm_own PRIVATE -Wall -Wextra -Werror)
+foreach(t interleavings release_refused)
+    add_test(NAME bt_source.pcm_own_${t} COMMAND test_bt_pcm_own ${t})
+endforeach()
