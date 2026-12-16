@@ -153,3 +153,49 @@ add_executable(test_coex_radio_none
 target_link_libraries(test_coex_radio_none PRIVATE coex_policy_host)
 target_compile_options(test_coex_radio_none PRIVATE -Wall -Wextra -Werror)
 add_test(NAME coex_policy.radio_none COMMAND test_coex_radio_none)
+
+# --- Glue core (coex_policy_core.c) with the radio part and a fake clock -------
+#   coex_policy.core.<case>   test_coex_core: the order of the start-up
+#                             self-check and the stream events, a stream's
+#                             life cycle on the radio, the removal at every
+#                             event that ends an own table, an installation the library
+#                             refuses for a moment, the read-back, behaviour,
+#                             watch and hook guards, `coex hold` and the lead
+#                             switch, the speaker's record, the trace and CX
+#                             lines
+#   coex_policy.core.none     test_coex_core_none: the same core against
+#                             coex_policy_radio_none.c
+
+add_executable(test_coex_core
+    test_coex_core.c
+    radio_stubs.c
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_core.c"
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_show.c"
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_radio.c")
+target_include_directories(test_coex_core PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/radio_shim"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/include")
+target_compile_definitions(test_coex_core PRIVATE "COEX_POLICY_LIB_VERSION=\"2.0.0\"")
+target_link_libraries(test_coex_core PRIVATE coex_policy_host)
+target_compile_options(test_coex_core PRIVATE -Wall -Wextra -Werror)
+
+foreach(t start_order window_cycle events_remove busy_retry readback_guard
+          behaviour behaviour_bt_jitter behaviour_bt_restart watch own_in_force hold hold_level lead_busy recheck_own record selfcheck_fail hooks_dead trace trace_boot trace_ring cx_line cand_levels hq_large_packets
+          record_top_failed)
+    add_test(NAME coex_policy.core.${t} COMMAND test_coex_core ${t})
+endforeach()
+
+add_executable(test_coex_core_none
+    test_coex_core.c
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_core.c"
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_show.c"
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/coex_policy_radio_none.c")
+target_include_directories(test_coex_core_none PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/radio_shim"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${FIRMWARE_COMPONENTS_DIR}/coex_policy/include")
+target_compile_definitions(test_coex_core_none PRIVATE CORE_NONE=1)
+target_link_libraries(test_coex_core_none PRIVATE coex_policy_host)
+target_compile_options(test_coex_core_none PRIVATE -Wall -Wextra -Werror)
+add_test(NAME coex_policy.core.none COMMAND test_coex_core_none none)
