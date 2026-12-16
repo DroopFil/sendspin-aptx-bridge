@@ -54,3 +54,11 @@ target_compile_options(test_bt_pcm_own PRIVATE -Wall -Wextra -Werror)
 foreach(t interleavings release_refused)
     add_test(NAME bt_source.pcm_own_${t} COMMAND test_bt_pcm_own ${t})
 endforeach()
+
+# The result list and states of the device search for display (bt_disc_list.h, header only).
+add_executable(test_bt_disc_list test_bt_disc_list.c)
+target_include_directories(test_bt_disc_list PRIVATE "${FIRMWARE_COMPONENTS_DIR}/bt_source/include")
+target_compile_options(test_bt_disc_list PRIVATE -Wall -Wextra -Werror)
+foreach(t dedup overflow names states cod)
+    add_test(NAME bt_source.disc_list_${t} COMMAND test_bt_disc_list ${t})
+endforeach()
