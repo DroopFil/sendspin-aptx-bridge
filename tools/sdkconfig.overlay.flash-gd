@@ -1,0 +1,16 @@
+# Overlay "flash-gd" (product variant, board): for a revision 3 module whose
+# flash chip is known to be served by
+# the GigaDevice driver or by the generic driver (the boot log line
+# "spi_flash: detected chip: gd" or "... generic"); stacks anywhere on a
+# list.
+#
+# The chip-specific flash drivers run with the flash cache disabled and are
+# therefore kept in IRAM, which beyond its regular region is taken from the
+# internal heap. The ISSI, MXIC and Winbond drivers are left out here. A
+# chip of those makes would be driven by the generic driver, which may not
+# enable its quad mode the chip's own way (the images run flash in QIO), so
+# an image for modules of unknown make keeps them: the default build does.
+# The overlay "rev1" carries the same three lines.
+CONFIG_SPI_FLASH_SUPPORT_ISSI_CHIP=n
+CONFIG_SPI_FLASH_SUPPORT_MXIC_CHIP=n
+CONFIG_SPI_FLASH_SUPPORT_WINBOND_CHIP=n

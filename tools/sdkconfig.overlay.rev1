@@ -1,0 +1,56 @@
+# Overlay "rev1" (product variant, chip revision): the bridge for ESP32
+# chips older than revision 3 (the first WROVER modules). Stacks with a
+# board overlay; the recovery image is built with it as well, since an
+# application and its recovery must share these settings
+# (tools/flash_plan.py checks the pair).
+#   idf.py -B build-rev1-wrover -DOVERLAY=rev1 build
+#   (cd recovery && idf.py -B build-rev1-wrover -DOVERLAY=rev1 build)
+#
+# Those chips can corrupt a write to external RAM when certain instruction
+# sequences meet a cache miss. An image built for revision 3 refuses to boot
+# on them. This overlay lowers the minimum revision to 1 and turns the
+# workaround on: the compiler inserts memory barriers into all code and the
+# C library functions in ROM, which contain the faulty sequences, are
+# replaced by compiled copies. The image is larger and slower and has less
+# free internal RAM than the revision 3 image; it also runs on revision 3
+# chips, with the same cost.
+CONFIG_ESP32_REV_MIN_1=y
+CONFIG_SPIRAM_CACHE_WORKAROUND=y
+
+# With the workaround ESP-IDF compiles the C library's ROM functions into
+# the image and places them in IRAM by default, so that they stay callable
+# while the flash cache is disabled; IRAM beyond its regular region is taken
+# from the internal heap. Groups whose functions are called only from tasks
+# with the cache enabled go to flash: time, character classes and case
+# conversion, environment, files, stdio, random numbers and the rest. None
+# of them is called per packet: their callers are the console and its
+# argument parser, Bluedroid's configuration file, lwIP's address parsing and
+# DNS, the TLS library's clock, the log writer's flush and the bridge's
+# device-name match during discovery. The closed radio libraries reference
+# none of them. Memory, string, setjmp and integer arithmetic stay in IRAM,
+# and so do the number conversions: abort() formats its message with itoa(),
+# which calls utoa(), and abort() must work with the cache disabled.
+CONFIG_SPIRAM_CACHE_LIBTIME_IN_IRAM=n
+CONFIG_SPIRAM_CACHE_LIBCHAR_IN_IRAM=n
+CONFIG_SPIRAM_CACHE_LIBENV_IN_IRAM=n
+CONFIG_SPIRAM_CACHE_LIBFILE_IN_IRAM=n
+CONFIG_SPIRAM_CACHE_LIBIO_IN_IRAM=n
+CONFIG_SPIRAM_CACHE_LIBRAND_IN_IRAM=n
+CONFIG_SPIRAM_CACHE_LIBMISC_IN_IRAM=n
+
+# The Bluetooth host's BTU task uses under 1.8 KB, connection setup
+# included; its default stack holds more than 2.5 KB unused, which this
+# image's smaller internal heap needs more.
+CONFIG_BT_BTU_TASK_STACK_SIZE=3584
+
+# The chip-specific flash drivers run with the flash cache disabled and are
+# kept in IRAM, which on this variant is taken from its smaller internal
+# heap. The ISSI, MXIC and Winbond drivers are left out: the modules of
+# this variant carry a flash chip the GigaDevice or the generic driver
+# serves (boot log "spi_flash: detected chip: gd" or "... generic"). A
+# chip of those three makes would be driven by the generic driver, which
+# may not enable its quad mode the chip's own way (the images run flash in
+# QIO); such a module needs these three lines removed.
+CONFIG_SPI_FLASH_SUPPORT_ISSI_CHIP=n
+CONFIG_SPI_FLASH_SUPPORT_MXIC_CHIP=n
+CONFIG_SPI_FLASH_SUPPORT_WINBOND_CHIP=n
