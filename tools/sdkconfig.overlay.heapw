@@ -1,0 +1,4 @@
+# Overlay "heapw" (development): the internal heap watch
+# (CONFIG_HEAP_WATCH in components/heap_low, console command "heapw"),
+# stacked last on the list of the image to be examined.
+CONFIG_HEAP_WATCH=y

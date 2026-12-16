@@ -1,0 +1,28 @@
+menu "Internal heap low point"
+
+    config HEAP_LOW_HOOK
+        bool
+        default y
+        select HEAP_USE_HOOKS
+        help
+            Always on: the heap's allocation hook keeps the lowest free
+            internal heap at one moment (heap_low.c), reported as "low" in
+            the STATS line and "heap_low" in the status line. Costs a check
+            per allocation and, per allocation from internal RAM, a sum over
+            the heap's regions.
+
+    config HEAP_WATCH
+        bool "Internal heap watch with console command heapw"
+        default n
+        help
+            The heap's allocation and free hooks charge every internal-RAM
+            allocation to an owner (the allocating task and its first
+            return addresses) and keep the live bytes per owner; at each new
+            low of the free internal heap the sums are copied, so that what
+            was alive at the low point can be printed afterwards against a
+            baseline ("heapw base", "heapw show"). The tables (about 150 KB)
+            are in PSRAM; the hooks cost about 1 KB of IRAM and some
+            processor time per internal allocation. For diagnostic images
+            only.
+
+endmenu
